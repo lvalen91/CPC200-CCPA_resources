@@ -48,6 +48,11 @@ The same 07-08 archive was also kept at `~/Documents/carlink/carlinkit_misc/ccpa
   dead-line removal across the retained scripts.
 
 ## SPI programmer restore (Macronix MX25L12835F, 16MB SOP8)
+> **WARNING: these images are for the one unit they were dumped from. Do not write them to any other unit.**
+> The first 192 KB of the kernel partition are DCP-encrypted per chip, so another unit would likely not boot
+> (inferred). For any other unit, use only its own backups. The full-NOR and rootfs images also carry this unit's
+> credentials. A programmer restore has not been tested. *(Warning added 2026-11-28.)*
+
 Write CPC200-CCPA_full_nor_16MB.bin to chip offset 0x000000 (full-chip erase+program+verify).
 Or per-region: mtd0->0x0, mtd1->0x40000, mtd2->0x380000.
 Both use the local copies above (`CPC200-CCPA_full_nor_16MB.bin`, `mtd2.bin`); only `mtd0.bin`/`mtd1.bin` are in this folder.

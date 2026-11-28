@@ -264,7 +264,7 @@ One file, read by `common/shared/net-up` in both the recovery initramfs and the 
   compatibility with the existing host apps and shared tooling. The clean alternative is a
   pid.codes allocation under VID 0x1209; with the single `usb-ids.conf` that is a one-file change.
 - Consequence of 0x1314:0x1520: apps that speak the Carlinkit protocol match it (carlink_native filters
-  0x1520/0x1521, `ccpa/rootfs/script/ocbm_boot.sh:44-47`; the macOS app lists 0x1520 as legacy,
+  0x1520/0x1521, `boards/ccpa-imx6ul/rootfs/script/ocbm_boot.sh:44-47`; the macOS app lists 0x1520 as legacy,
   `USBDeviceManager.swift:53-55`). The stock NCM CFW had the same identity; how those apps behave
   against a pure NCM gadget is UNVERIFIED. `riddle_default.conf` lists USBPID 1521
   (`CPC200-CCPA_resources/custom/docs/README.md:366-367`); that is the vendor's default config, not
@@ -321,6 +321,10 @@ One file, read by `common/shared/net-up` in both the recovery initramfs and the 
   22-54 s, an estimate with no source given; on 2026-10-19 the erase + write of LIVI's kernel took ~20 s
   (RUNBOOK, Stage 1), the env erase came after it. A *failed* write with power still on is recoverable: recovery keeps running from RAM, retry
   or `--restore`.
+- **WARNING: in the default build (`RECOVERY_USB=1`) stick flashing is automatic.** Every recovery boot starts
+  `usb-update` in the background. With a `ccpa-baseline/` bundle on the stick it writes the rootfs, then the kernel
+  (skipped if the rootfs step failed), unattended, and reboots if it wrote anything. Power loss during a kernel write
+  can need a SPI programmer. **Remove the stick unless you intend to install.** *(Added 2026-11-28.)*
 - **USB** (`RECOVERY_USB=1`, default): vfat and exFAT built in, MBR and GPT built in (`MSDOS_PARTITION`,
   `EFI_PARTITION`). `usb-update` runs last, in the background, bounded and quiet (log
   `/run/usb-update.log`): `usb-mount --wait 20` mounts the **first suitable FAT12/16/32 or exFAT data partition
@@ -380,7 +384,7 @@ UNTESTED, not built).
   modular builds rcS first loads the storage stack (`usb-mount --modules`).
 - **LEDs** (§2.7): `led [red|blue on|off|blink|heartbeat]`.
 - **MFi coprocessor**: `mfi-probe` (read-only): DeviceVersion (reg 0x00, 1 B; 0x03 on the IW416 unit
-  per `ccpa/carplayd/src/main.rs`) and the certificate length (reg 0x30, 2 B BE), with the access the
+  per `box/carplayd/src/main.rs`) and the certificate length (reg 0x30, 2 B BE), with the access the
   project's daemons use (register write + repeated-start read, 5 tries 5 ms apart,
   `crates/vendor/mfi-i2c-local/src/lib.rs`) under `/tmp/carplay_mfi.lock`. No control register, no
   challenge, no signing. The lock step polls `flock -n` up to ~10 s (BusyBox has no `flock -w`): in the
@@ -527,7 +531,7 @@ there is no wireless interface or HCI device.
 
 ### 2.8 OCBM mode (revision 6, 2026-10-30; relay host → device fix in revision 7; the boot default since revision 8): `usb-mode`
 
-**What ocbmd needs and what the kernel has.** `ccpa/ocbmd` (`ACC_DEV`, `main.rs`) opens ONE read-write node,
+**What ocbmd needs and what the kernel has.** `box/ocbmd` (`ACC_DEV`, `main.rs`) opens ONE read-write node,
 `/dev/usb_accessory`, sets it `O_NONBLOCK`, polls it for `POLLIN`/`POLLOUT` on its single-threaded loop, and
 exits for respawn on `EOF`/`EIO`/`POLLHUP` ("USB transport gone"). On the stock firmware that node is the
 Android accessory gadget function (`g_android_accessory`); mainline has no such function. The only mainline way
@@ -557,7 +561,7 @@ path; a FIFO is one-way; a CUSE device would need FUSE in the kernel and a FUSE 
 reassembler, fed from arbitrary read sizes by ocbmd `main.rs` and `host/ocbm-host` alike), so the pty's
 re-chunking is harmless. What the hosts DO depend on is that every device → host transfer **ends in a short
 packet**: `ocbm-host` reads 16,384 B with a 100 ms timeout and drops a transfer that times out, and the stock
-firmware had to set `accZLP=Y` for the same reason (`ccpa/rootfs/script/ocbm_boot.sh`). FunctionFS adds no ZLP
+firmware had to set `accZLP=Y` for the same reason (`boards/ccpa-imx6ul/rootfs/script/ocbm_boot.sh`). FunctionFS adds no ZLP
 on its own (`f_fs.c` sets `req->zero` only on ep0), so the relay writes **a zero-length request after any
 transfer whose length is a multiple of wMaxPacketSize** (read per `ENABLE` through
 `FUNCTIONFS_ENDPOINT_DESC`, 512 at high speed) when no more bytes are already waiting (a 16,384-B chunk
@@ -782,7 +786,13 @@ libblkid the recipe does not build (§7).
 3. Write the kernel partition and erase env:
    - **from our recovery** (revision 1 or 2): `flash-kernel <kernel-part.img|host:port|/mnt/usb/...> <sha256>`
      (`--dry-run` first if in doubt). `flash-kernel` does NOT clear the bootstate mark: if recovery was entered with
-     `reboot-recovery`, run `flash_eraseall -q /dev/mtd5` before the final `reboot`, or the next boot stays in recovery (§7.0b);
+     `reboot-recovery`, run `NO_REBOOT=1 flash-kernel ...`, then `flash_eraseall -q /dev/mtd5`, then `reboot` (without
+     `NO_REBOOT=1`, `flash-kernel` reboots by itself and the unit comes back into recovery, §7.0b; if that happens,
+     erase mtd5 there and reboot);
+   - **The two routes below are manual and have none of `flash-kernel`'s on-unit checks** (staged-head match,
+     staged-head probe, read-back compare, U-Boot unchanged). Read back exactly the image's length from the written
+     partition, compare its sha256 with the staged image's, and **if they differ do NOT erase env, reboot or power off**:
+     rewrite and compare again. A hash of the whole partition differs from the image's whenever the image is shorter.
    - **from LIVI** (same partition map): what LIVI's own provisioner does, `flashcp img /dev/mtd2 &&
      sha256sum /dev/mtd2`, then `flash_eraseall -q /dev/mtd1` (env), verify, `reboot -f`, all under
      `setsid` (`flashcp` because LIVI's rescue has no `flash_erase`, `imx6ul/boot.rs:204-231`; the
@@ -790,7 +800,9 @@ libblkid the recipe does not build (§7).
    - **from the vendor/OCBM system** (vendor map: env inside mtd0, kernel = mtd1): the RUNBOOK's
      LIVI procedure (push the stock-compatible `flash_erase` first, the unit has none),
      `flash_erase /dev/mtd1 0 0; cat img > /dev/mtd1; sha256sum /dev/mtd1`, then
-     `flash_erase /dev/mtd0 196608 1` (byte offset, mtd-utils 1.4.8), reboot.
+     `flash_erase /dev/mtd0 196608 1` (byte offset, mtd-utils 1.4.8), reboot. **That last erase is inside vendor
+     `mtd0`, which also holds U-Boot: check the offset (196608 = 0x30000, the env block) and the count (1) before
+     running it.** Run it only after the read-back matches.
 4. The new kernel boots into recovery (unless the rootfs MTD already holds a baseline squashfs). There:
    `flash-rootfs <host>:5611 <sha256>` with `python3 -I common/tools/serve_once.py rootfs.img` on the
    host, or (revision 2) `scp -O rootfs.img root@192.168.50.2:/tmp/` then `flash-rootfs /tmp/rootfs.img
@@ -802,7 +814,12 @@ libblkid the recipe does not build (§7).
 5. Back to stock (UNTESTED): from recovery, flashcp the unit's `mtd2.bin` split into its first 0xc60000
    B (rootfs), next 0x10000 (customer), last 0x10000 (bootstate) — `flash-rootfs` refuses JFFS2, so this
    is manual — then `flash-kernel --restore mtd1.bin <sha256>`. Or the SPI programmer image.
-6. **Revision 3 on a unit that runs revision 2: the rootfs only** (the kernel config is unchanged and the
+   **Use only this unit's own backups.** `--restore` skips the head comparison; its remaining image-content guard only
+   checks that the staging area is not erased flash. The tracked `flash_dumps/CCPA_stripped/mtd1.bin` has data there, so
+   another unit's dump can pass it. Whether any raw dump's staged blocks reproduce its head is unverified.
+6. *(A revision-specific procedure that assumes NCM. A unit that boots as the OCBM accessory has no `192.168.50.2`
+   until it is switched to NCM (`ocbm-host ncm`, which changes the boot default, §2.8) or you use the UART.)*
+   **Revision 3 on a unit that runs revision 2: the rootfs only** (the kernel config is unchanged and the
    41 modules are byte-identical, §7.0, so the revision-2 kernel stayed; the unit has run revision 5's since 2026-10-20/21, §7.0b). `flash-rootfs` exists only in the
    recovery, and the rootfs MTD must not be written from the rootfs it runs, so: (a) into recovery from the
    running rootfs, `ssh root@192.168.50.2 reboot-recovery` (sets the bootstate mark, `reboot`; the next boot
@@ -871,6 +888,8 @@ superseded by revision 7. Revision 7 (2026-10-30): `…/20261030/rev7/` (`rootfs
 images `ocbm-overlay-full-20261030T2119Z.img` (on the unit) and `ocbm-overlay-minimal-20261030T2013Z.img` (+ `.sha256`), `logs/`:
 `build8-rootfs.log`, `selftest8b.log`, `selftest8c.log`, `hostapd.log`, `qemu-rootfs8.log`); on the unit (§7.0e). Overlay
 images are rebuilt by `tools/ocbm_overlay.sh` into `~/.cache/carlink-artifacts/ocbm-overlay/`.
+
+> **Paths as of 2026-11-02:** `ccpa/rootfs` is now `boards/ccpa-imx6ul/rootfs`; `ccpa/overlay` is `boards/ccpa-imx6ul/overlay`; `ccpa/<daemon>` (ocbmd, iap2d, carplayd, mfid, aa-bridge, aa-wireless) is `box/<daemon>`; `accessory_init/` is `boards/ccpa-imx6ul/tools/`. The records below (§7.0c-§7.0f) keep the paths they were written with.
 
 ### 7.0f OCBM overlay `20261031T0111Z` (2026-10-30): wireless liveness; overlay-only; FLASHED and VERIFIED on the IW416 unit
 

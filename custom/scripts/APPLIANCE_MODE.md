@@ -79,7 +79,7 @@ programmer = full recovery. [2026-10-20: `nor_backup/` keeps only `mtd0.bin.gz`/
   start_mass_storage, update_dtb, update_kernel. Neutralized the two mdev USB-insert
   hooks (`/etc/mdev/udisk_{insert,hotplug}.sh` `# OTA-removed #` the update_box call).
   *Update 2026-10-19:* both stock hooks are replaced by ONE owned hook, `/etc/mdev/usb_mount.sh`
-  (this dir: `etc_mdev_usb_mount.sh`, the same file as the ocbm overlay `ccpa/rootfs/etc/mdev/usb_mount.sh`).
+  (this dir: `etc_mdev_usb_mount.sh`, the same file as the ocbm overlay `boards/ccpa-imx6ul/rootfs/etc/mdev/usb_mount.sh`).
   `etc_mdev_udisk_hotplug.sh` is deleted. `ncm_base_install.sh bootpath` points both mdev.conf sd
   rules at the new hook (`*`, add and remove). `strip` deletes `udisk_insert.sh`, `udisk_hotplug.sh`
   and `udisk_remove.sh`, keeping any of them that an active rule still names. Behaviour kept: vfat

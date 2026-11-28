@@ -57,9 +57,11 @@ Repository state, 2026-10-28: this repository has uncommitted documentation and 
 - **C2Air (Allwinner V821):** FEL by a physical power-on button; MFi 3.x coprocessor (DeviceVersion
   0x07, 608 B certificate, 64 B ECDSA signature; owner-supplied, not yet backed by a doc in this repo).
   The owner has one unit; OCBM has not been tested on the new baseline.
-- OCBM is MFi-version agnostic.
-- Update flow: the Carlinkit firmware accepts the update, then a recovery-capable boot image installs
-  the OCBM baseline rootfs.
+- OCBM does not assume an MFi chip version. End-to-end tests with a physical 3.x coprocessor are still open.
+- Install flow from vendor firmware (corrected 2026-11-28; `custom/kernel_rootfs/baseline/README.md` §5): the kernel
+  image is staged on the host with `stage_kernel.py`, the kernel partition is written by hand from a root shell,
+  U-Boot converts the staged head at the next boot, and the new kernel's recovery installs the rootfs with
+  `flash-rootfs` (or the unit boots straight to a baseline squashfs already there). Read §5's warnings first.
 
 ## Second platform: C2Air (Allwinner V821, RISC-V)
 

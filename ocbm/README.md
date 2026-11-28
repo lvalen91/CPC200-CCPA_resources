@@ -23,10 +23,20 @@
 > Carlinkit's proprietary `0x55AA55AA` projection protocol. Expect that shift to continue, and
 > expect the stock-firmware material to become reference rather than the main subject.
 >
-> Current scope and limits, so nobody is surprised:
-> - **Wired Android Auto now works** and is hardware-proven against a Pixel 10 — video, all three
->   audio sinks, mic uplink, touch, hardware buttons and the night/driving sensors, over the same
->   OCBM link as CarPlay. Wireless AA is not implemented.
+> Current scope and limits, so nobody is surprised (support statement updated 2026-11-28; the source repository's
+> `docs/ocbm/01_ROLES_AND_MFI_SOURCE.md` owns it):
+> - **The full OCBM stack supports wired and wireless CarPlay and Android Auto.** A box (CCPA or SBC) terminates the
+>   phone side, including Bluetooth, WLAN and MFi, and the host app decodes and renders over a USB bulk tunnel. AirPlay
+>   mirroring (experimental) also works, given a host app that implements it. Support varies by host app: the macOS app
+>   has an Android Auto engine; `CarlinkAndroid` supports wired and wireless CarPlay but has no Android Auto engine yet;
+>   `gm_ccpa` is deliberately wireless CarPlay only.
+> - **Hardware sets the limits.** Wired CarPlay needs a phone-facing USB port that can switch from host to
+>   device/gadget, plus MFi. Wired Android Auto needs a USB host port. Wireless CarPlay needs MFi, Bluetooth and WLAN;
+>   wireless Android Auto needs Bluetooth and WLAN. AirPlay mirroring needs WLAN and MFi. A box that also serves an
+>   OCBM host over USB needs a second, device-mode port.
+> - **Wired Android Auto** is hardware-proven against a Pixel 10 (video, all three audio sinks, mic uplink, touch,
+>   hardware buttons and the night/driving sensors). **Wireless Android Auto** was run end to end on a device on
+>   2026-09-04; this replaces "not implemented".
 > - **Wireless CarPlay is demonstrated on one adapter** (Realtek RTL8822CS). Other WLAN chipsets
 >   are expected to work by design but are **not measured** — see the radio platform section.
 > - **OCBM binaries are not published yet.** The tooling here expects them; they will follow.
@@ -150,7 +160,7 @@ That ordering also disarms `check_mfg_mode.sh`, a 2-second polling loop that doe
 Nothing is deleted until a cold boot has returned on NCM unaided. Fail that gate and you abort
 with a fully working adapter.
 
-USB storage is one owned mdev hook, `/etc/mdev/usb_mount.sh` (overlay `ccpa/rootfs/etc/mdev/`,
+USB storage is one owned mdev hook, `/etc/mdev/usb_mount.sh` (overlay `boards/ccpa-imx6ul/rootfs/etc/mdev/` in the source repository,
 mirrored as `custom/scripts/etc_mdev_usb_mount.sh`). Both `mdev.conf` sd rules run it on add and
 remove: `sd[a-z] 0:0 666 */etc/mdev/usb_mount.sh` and `sd[a-z][0-9] 0:0 666 */etc/mdev/usb_mount.sh`.
 Add mounts vfat at `/mnt/UPAN` with `-o utf8=1`: a whole disk only when it has no partitions, else
@@ -201,11 +211,12 @@ SD8987, NXP IW416 — and **only the driver set for a unit's own chip is in its 
 no fallback set. That is why `ncm_base_install.sh` never branches on a chipset whitelist and
 never installs radio scripts from the repo overlay: each unit keeps its own bring-up path.
 
-The gap that leaves: the *callers* still named one chip's scripts. `session_supervisor.sh` calls
+The gap that left: the *callers* still named one chip's scripts. `session_supervisor.sh` called
 `/script/wlan_on.sh` and `/script/bt_on.sh` by literal path, and those are the IW416 baseline's.
-On a Realtek unit they simply do not exist, so wireless bring-up fails **silently** — the calls
-sit inside a detached `sh -c` whose output is redirected and whose exit status is never read.
-Wired projection keeps working, so nothing looks wrong.
+On a Realtek unit they do not exist, so wireless bring-up failed **silently**: the calls sat inside
+a detached `sh -c` whose output was redirected and whose exit status was never read. Wired
+projection kept working, so nothing looked wrong. *(2026-11-28: the source repository's supervisor now
+calls `radio_hal.sh wifi_ap_on` and `radio_hal.sh bt_on` and checks the exit status.)*
 
 The fix is a seam — `radio_detect.sh` + `radio_hal.sh` — that **adopts the vendor's mapping and
 not their mechanism**:
@@ -289,15 +300,17 @@ installed under the exact name `dropbear` or it only prints its usage text.
 
 ## Management once OCBM is the default
 
-There is no NCM and no ssh/telnet in OCBM mode. The host client (`ocbm-host`, from the
-`ccpa_custom` project) speaks the protocol:
+There is no NCM and no ssh/telnet in OCBM mode. The host client (`ocbm-host`, `host/ocbm-host` in the
+source repository) speaks the protocol:
 
     ocbm-host hello                        # handshake; prints caps + active mode
     ocbm-host console                      # root PTY over the bulk pipe
     ocbm-host push <local> <remote> [mode] # md5/crc-verified file push
     ocbm-host pull <remote> <local>
 
-`caps=0x3f` = CONSOLE, ECHO, MFI, IP, FILE, ETH.
+`caps=0x3f` = CONSOLE, ECHO, MFI, IP, FILE, ETH. That is the value from the 2026-08-15 run. The protocol has since
+added capability bits (for example AIRPLAY `0x40` and MFI_TEST_SIGNER `0x80`), so a current box can report a different
+value; `crates/ocbm-proto/src/lib.rs` in the source repository is canonical.
 
 ### NCM failover watchdog
 
@@ -321,7 +334,7 @@ real OCBM failure — treat it as best-effort, and keep the SPI image as the act
 armv7 / i.MX6UL, built against this firmware lineage. `SHA256SUMS` alongside.
 
 `ocbmd` (the box-side OCBM daemon) and `ocbm-host` are not included here — they are build
-artifacts of the `ccpa_custom` project.
+artifacts of the [source repository](https://github.com/lvalen91/ocbm).
 
 ## Results
 
