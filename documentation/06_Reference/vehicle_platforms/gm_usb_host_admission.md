@@ -98,6 +98,32 @@ records no serial. **emulator**: the OCBM app (`zeno.carlink.ocbm`) installed an
 was enumerated by the kernel and denied by GM, and `getDeviceList()` returned only the root hubs. The app logged
 `Failed to find the OCBM adapter`. Replugging repeated the deny and the popup.
 
+## VCUUM-470.3 (2026 Silverado EV): same rule, automatic primer verified
+
+**code + emulator, 2026-11-29.** The 470.3 `services.jar` (`burmese_orange-user 14 VCUUM-470.3 96`) has the same
+admission logic as the CT5 build above: `mLastRemovedDeviceSerial` is set (trimmed) on every admitted device's removal,
+and `isReconnectedPhoneOrTabletDevice` admits a class-0/0/0 device with the equal trimmed serial. On GM's 470.3 user
+images under QEMU, an OCBM box that primes **by itself** at boot was admitted end to end:
+
+```
+D/UsbHostManager: isMtpDevice.deviceMatch: true
+D/UsbHostManager: Added device ... mVendorId=7994,mProductId=44259 ...           <- primer, MTP 6/1/1
+D/UsbHostManager: Removed device at /dev/bus/usb/001/009: C2Air
+D/UsbHostManager: isReconnectedPhoneOrTabletDevice: C2A2F8C0853F57CAD : C2A2F8C0853F57CAD
+D/UsbHostManager: isReconnectedPhoneOrTabletDevice: true
+D/UsbHostManager: Added device ... mVendorId=7994,mProductId=44258 ...           <- OCBM
+```
+
+That box was a C2Air (Allwinner V821) on a mainline kernel with no MTP or mass-storage gadget function: the MTP
+interface was plain FunctionFS descriptors, and nothing answered MTP, because GM only reads descriptors to admit.
+The OCBM host app then got the permission prompt, completed `CT_HELLO`, and ran wireless CarPlay video. Under QEMU
+the primer and the OCBM identity were separate passthrough slots, so the primer's removal could reach the guest
+*after* the OCBM add; a 2 s gap between them fixed the order. On one real port, removal comes first. The OCBM
+implementation is one shared script for both adapters, `baseline/common/shared/usb-primer` in the OCBM repository,
+gated on the SoC. The same day it admitted a **CCPA** on the 7.2.10 baseline kernel (primer `1314:2d0a`, MTP via
+FunctionFS, serial `OCBM-…`) and then OCBM `1314:2d00` by serial, with GM's serial slot first overwritten by an unrelated
+stick. Under QEMU only, the primer needs a pause after OCBM drops (`PRE=3`), or QEMU can miss it.
+
 ## Implications for firmware and host app
 
 - **The OS is not meant to claim the adapter.** The GM popup is expected and harmless. The goal is only that the
