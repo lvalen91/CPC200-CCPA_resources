@@ -11,8 +11,9 @@ through U-Boot's own staging path; only the 64 KB env block of the U-Boot area i
 
 ## Status (rows are dated individually; the table covers 2026-10-19 to 2026-10-21)
 
-**Current state (2026-12-22).** The IW416 bench unit runs baseline revision 13: Linux 7.3.10 kernel and recovery,
-rootfs release `20261222T2243Z`, OCBM overlay `20261206T1140Z`, boot default NCM. A second CCPA (RTL8822CS) runs revision 12 and
+**Current state (2026-12-22).** The IW416 bench unit runs baseline revision 14: Linux 7.3.10 kernel and recovery
+with the f_ncm fix, rootfs release `20261223T0025Z`, OCBM overlay `20261223T0046Z`, all from one OCBM commit
+(`af54f4b`), boot default NCM. A second CCPA (RTL8822CS) runs revision 12 and
 the C2Air its 2026-12-01 baseline, both Linux 7.2.15. Each unit's current state and every revision after 5 are recorded in
 `baseline/README.md` Status (this repo's mirror of the OCBM project's `baseline/`); this file does not repeat them.
 
