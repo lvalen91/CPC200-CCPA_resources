@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Derived from f-io/LIVI scripts/livi-link/common/initramfs/net-down
+# (https://github.com/f-io/LIVI, GPL-3.0-or-later), read at 9.4.0.
+# Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
+# Modified 2026-10-17 to 2026-10-28: removes the c2air gadget only (its functions by glob); udhcpd
+# and shells are left alone.
+# net-down: unbind and remove the rescue gadget so net-up can bring up the other function.
+G=/sys/kernel/config/usb_gadget/c2air
+[ -d $G ] || exit 0
+echo > $G/UDC 2>/dev/null
+rm -f $G/configs/c.1/*.* 2>/dev/null
+rmdir $G/configs/c.1/strings/0x409 $G/configs/c.1 $G/functions/* $G/strings/0x409 $G 2>/dev/null
+echo "net-down: gadget removed"

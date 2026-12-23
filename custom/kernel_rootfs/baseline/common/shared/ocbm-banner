@@ -20,7 +20,7 @@ dev_pw() {
 echo
 echo "${BOARD_NAME:-baseline} $(v /etc/baseline-release)${1:+ - $1}"
 echo "  iSerial  $(v "$R/serial")"
-echo "  chip ID  $(v "$R/chip-id")   (raw OCOTP CFG0,CFG1: local only, half of the kernel-staging key)"
+echo "  chip ID  $(v "$R/chip-id")   (${OCBM_CHIPID_NOTE:-raw OCOTP CFG0,CFG1: local only, half of the kernel-staging key})"
 echo "  NCM      device ${NCM_DEV_IP:-?}, host ${NCM_HOST_IP:-?} (DHCP)"
 dev_pw && echo "  root password: the documented DEV DEFAULT 'baseline' - change it in the rootfs with passwd"
 if [ -e /etc/baseline/recovery ]; then
@@ -29,11 +29,21 @@ if [ -e /etc/baseline/recovery ]; then
   (a public key from the rootfs's persist archive, or root's password)
   recovery tools:
     flash-rootfs <img|host:port> <sha256>            write + verify the rootfs squashfs, clear bootstate
+EOT
+    if [ -n "${FLASH_KERNEL_HELP:-}" ]; then
+        echo "    $FLASH_KERNEL_HELP"
+    else
+        cat <<'EOT'
     flash-kernel [--restore] [--dry-run] <img|host:port> <sha256>
                                                       write + verify the HOST-STAGED kernel partition
                                                       image (stage_kernel.py), erase env, reboot
+EOT
+    fi
+    command -v usb-mount > /dev/null 2>&1 && cat <<'EOT'
     usb-mount [-u] / usb-mount --plan /dev/sda        USB stick (FAT32/exFAT, ESP skipped) at /mnt/usb
                                                       (rw), e.g. flash-rootfs /mnt/usb/rootfs.img <sha256>
+EOT
+    cat <<'EOT'
     net-up [ncm|acm] / net-down      USB gadget, one function at a time
     rx FILE                          receive a file over the UART (xmodem)
     reboot                           = sync + reboot -f (PID 1 here is a script, not init)

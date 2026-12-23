@@ -20,6 +20,8 @@
 # (`ocbm-host console`) or SSH through OCBM CH_IP to 127.0.0.1:22, `usb-mode ncm`; or ocbmd's MGMT_ENTER_NCM
 # from the host app, which persists `default ncm` and reboots.
 . /etc/baseline/ncm.conf
+. /etc/baseline/usb-ids.conf
+[ -r /etc/baseline/board.env ] && . /etc/baseline/board.env
 G=/sys/kernel/config/usb_gadget/baseline
 R=${OCBM_RUN:-/run/ocbm}
 WANT=$R/usb-mode.want
@@ -69,6 +71,7 @@ status() {
     fi
     p=$(pidof ocbmd 2> /dev/null)
     [ -n "$p" ] && echo "ocbmd: pid $p"
+    [ -r /run/usb-primer.pid ] && echo "usb-primer: pid $(cat /run/usb-primer.pid), $(usb-primer board) (/run/log/usb-primer.log)"
     echo "wanted now: $(cat "$WANT" 2> /dev/null || echo unset); boot default: $(default_mode)$([ -s "$PERSIST" ] || echo ' (not set: OCBM when an overlay is valid)')"
     ocbm-overlay status 2> /dev/null
     return 0
@@ -175,7 +178,7 @@ case ${1:-status} in
         ver=$(sed -n 's/^version=//p' "$R/overlay.state" 2> /dev/null)
         if to_ocbm "$OVL/bin/ocbmd-launch" 2>> /run/log/usb-mode.log; then
             lock_drop
-            echo "OCBM accessory 0x1314:0x2d00 up, ocbmd pid $(pidof ocbmd) (overlay '$ver'); ways in: UART, OCBM console, ssh through OCBM CH_IP to 127.0.0.1:22; leave with usb-mode ncm / usb-mode default ncm"
+            echo "OCBM accessory $USB_VID:$USB_OCBM_PID up, ocbmd pid $(pidof ocbmd) (overlay '$ver'); ways in: UART, OCBM console, ssh through OCBM CH_IP to 127.0.0.1:22; leave with usb-mode ncm / usb-mode default ncm"
             exit 0
         fi
         lock_drop

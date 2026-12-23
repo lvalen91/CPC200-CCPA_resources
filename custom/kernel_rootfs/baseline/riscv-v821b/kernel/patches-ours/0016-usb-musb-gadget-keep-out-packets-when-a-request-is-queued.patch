@@ -1,0 +1,34 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] usb: musb: gadget: keep OUT packets when a request is queued
+
+musb_ep_restart() flushed the RX FIFO (twice, for a double-buffered FIFO) whenever a request was
+queued on an idle OUT endpoint. Packets the host sent while no request was queued were dropped:
+a FunctionFS reader that keeps one read outstanding (the OCBM relay, ocbm-accessory) lost bytes
+whenever the host sent faster than it re-queued. Measured on the C2Air (7.2.15): host->device
+0.2 Mbps only because the hosts paced their OUT writes (511-byte chunks, 20 ms gaps) around the
+loss; unpaced Android Auto traffic arrived corrupted (TLS bad record MAC on the phone).
+
+Hand a packet already in the FIFO to the new request instead (rxstate() reads only when RXPKTRDY
+is set). The FIFO is flushed when the endpoint is enabled, so nothing stale can be there.
+
+--- a/drivers/usb/musb/musb_gadget.c	2026-11-30 05:58:26.325423617 -0900
++++ b/drivers/usb/musb/musb_gadget.c	2026-11-30 05:58:26.325423617 -0900
+@@ -1186,10 +1186,15 @@
+ 	if (req->tx) {
+ 		txstate(musb, req, -1);
+ 	} else {
++		/*
++		 * OUT: hand whatever arrived while no request was queued to this request. Flushing
++		 * here (twice, for a double-buffered FIFO) dropped those packets: FunctionFS readers
++		 * that keep one read outstanding lost data whenever the host sent faster than they
++		 * re-queued. The FIFO is already flushed when the endpoint is enabled.
++		 */
+ 		csr = musb_readw(epio, MUSB_RXCSR);
+-		csr |= MUSB_RXCSR_FLUSHFIFO | MUSB_RXCSR_P_WZC_BITS;
+-		musb_writew(epio, MUSB_RXCSR, csr);
+-		musb_writew(epio, MUSB_RXCSR, csr);
++		if (csr & MUSB_RXCSR_RXPKTRDY)
++			rxstate(musb, req, csr);
+ 	}
+ }
+ 

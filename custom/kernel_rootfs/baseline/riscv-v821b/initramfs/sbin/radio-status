@@ -1,0 +1,68 @@
+#!/bin/sh
+# radio-status: what the AIC8800D80 is doing right now (docs/kernel.md 2 Radio). Read-only.
+#   power: the SDIO host driver (sunxi-mmc, a module since iteration 14: loaded or not, or built in), the host
+#   bound or not, PD11 (module enable) / PD17 (reset) from the PIO data register (devmem, read-only:
+#   0x420000a0 = bank D, new register layout, bits 11 and 17), the SDIO card; modules; hci0 and its holder;
+#   wlan0 (address, admin state, operstate, iw dev); the radio state (off | wifi | bt-only | both | powered,
+#   nothing up) from the live facts, next to what is wanted (/tmp/radio.state); the firmware/patch/MAC/clock
+#   lines from dmesg; the stable identities radio-id derives (never the SID itself); the tail of /tmp/radio.log;
+#   the path this script ran from (the initramfs /sbin copy, or a rootfs copy linked into /usr/local/bin).
+HOST=44021000.mmc; DRV=/sys/bus/platform/drivers/sunxi-mmc; S=/tmp/radio.state
+v=$(devmem 0x420000a0 32 2>/dev/null) && PD="PD11=$(( (v >> 11) & 1 )) PD17=$(( (v >> 17) & 1 ))" || PD="PD11=? PD17=? (no devmem)"
+if grep -q '^sunxi_mmc ' /proc/modules; then HD="driver sunxi-mmc loaded (module)"
+elif [ -d $DRV ]; then HD="driver sunxi-mmc built in"
+else HD="driver sunxi-mmc not loaded (module)"; fi
+if [ -e $DRV/$HOST ]; then P="host $HOST bound (powered)"; BOUND=1; else P="host $HOST unbound (unpowered)"; BOUND=0; fi
+sd=$(ls /sys/bus/sdio/devices 2>/dev/null | tr '\n' ' ')
+echo "== power:   $P, $HD; $PD; sdio devices: ${sd:-(none)}"
+echo "== modules: $(grep -E '^(aic8800_(bsp|fdrv)|sunxi_mmc) ' /proc/modules | awk '{printf "%s(%s B, used %s) ", $1, $2, $3}')$( grep -q -E '^(aic8800_|sunxi_mmc)' /proc/modules || echo none)"
+FDRV=0; grep -q '^aic8800_fdrv ' /proc/modules && FDRV=1
+# holder: the pid file radio-up's `bt-attach -D -p` wrote, checked against the live bt-attach/hciattach
+# processes; every pid once (iteration 14 glued the pid file's pid to pgrep's: "holder: 610610 bt-attach").
+# Worked out before the hci0 test and printed on either branch: after a SIGKILL of the holder the kernel
+# unregisters hci0 on the fatal close of the port, so the stale pid file sits next to "no hci0" (iteration 15 on
+# the device: the stale line lived inside the hci0 branch and could not be reached). No pid file and no live
+# holder: nothing on the "no hci0" line (radios off), "none" on the hci0 one.
+PF=$(cat /tmp/bt-attach.pid 2>/dev/null); LIVE=$( { pgrep -l -x bt-attach; pgrep -l -x hciattach; } 2>/dev/null); HS=
+if [ -n "$PF" ]; then
+    case $PF in
+        *[!0-9]*) HS="'$PF' (/tmp/bt-attach.pid, not a pid)"; PF=- ;;
+        *)  NAME=$(printf '%s\n' "$LIVE" | sed -n "s/^$PF  *//p" | head -n 1)
+            if [ -n "$NAME" ]; then HS="$PF $NAME (/tmp/bt-attach.pid, alive)"
+            elif [ -d /proc/$PF ]; then HS="$PF (/tmp/bt-attach.pid, alive but not bt-attach/hciattach)"
+            else HS="$PF (/tmp/bt-attach.pid, stale: no such process)"; fi ;;
+    esac
+    OTHER=$(printf '%s\n' "$LIVE" | grep -v "^$PF " | tr '\n' ' ')
+    [ -n "${OTHER% }" ] && HS="$HS; also: ${OTHER% }"
+elif [ -n "$LIVE" ]; then
+    HS="$(printf '%s\n' "$LIVE" | tr '\n' ' ')(no /tmp/bt-attach.pid)"
+fi
+HCI=0
+if [ -d /sys/class/bluetooth/hci0 ]; then
+    HCI=1
+    H="hci0 present"; command -v hcitool > /dev/null 2>&1 && H="$H, hcitool dev: $(hcitool dev 2>/dev/null | sed -n 's/^[[:space:]]*hci0[[:space:]]*//p')"
+    H="$H, holder: ${HS:-none (no /tmp/bt-attach.pid)}"
+else
+    H="no hci0 (BT core $( [ $FDRV -eq 1 ] && echo 'has firmware (fdrv loaded), idle' || echo 'unpowered or no firmware: radio-up bt'))${HS:+; holder: $HS}"
+fi
+echo "== bt:      $H"
+WUP=0
+if [ -d /sys/class/net/wlan0 ]; then
+    [ $(( $(cat /sys/class/net/wlan0/flags) & 1 )) -eq 1 ] && WUP=1
+    echo "== wlan0:   $(cat /sys/class/net/wlan0/address) admin $( [ $WUP -eq 1 ] && echo up || echo down), operstate $(cat /sys/class/net/wlan0/operstate), flags $(cat /sys/class/net/wlan0/flags); $(command -v iw > /dev/null 2>&1 && iw dev 2>/dev/null | grep -E 'Interface|type|channel|ssid' | tr -s '\t ' ' ' | tr '\n' ';')"
+    [ -d /sys/class/net/p2p0 ] && echo "== p2p0:    $(cat /sys/class/net/p2p0/address) $(cat /sys/class/net/p2p0/operstate)"
+else
+    echo "== wlan0:   absent"
+fi
+if [ $BOUND -eq 0 ] && [ $FDRV -eq 0 ] && [ $HCI -eq 0 ]; then ST="off (unpowered, no modules)"
+elif [ $WUP -eq 1 ] && [ $HCI -eq 1 ]; then ST="both (wlan0 up, hci0 attached)"
+elif [ $WUP -eq 1 ]; then ST="wifi (wlan0 up; BT core idle with its firmware)"
+elif [ $HCI -eq 1 ]; then ST="bt-only (hci0 attached; wlan0 down, the fdrv kept for the BT core)"
+else ST="powered, nothing up (host bound$( [ $FDRV -eq 1 ] && echo ', modules loaded, wlan0 down, no hci0'): radio-up wifi|bt, or radio-down both)"; fi
+echo "== state:   $ST; wanted (/tmp/radio.state): $(cat $S 2>/dev/null || echo none)"
+echo "== dmesg:   $(dmesg | grep -E 'firmware version|bt patch version|bt uart_baud|bt uart_flowctrl|bt btmode|wlan MAC|SDIO clock|regulatory domain|Bluetooth: hci0' | sed 's/.*] //' | tail -n 12 | tr '\n' '|')"
+echo "== identity: $(radio-id all 2>/dev/null | tr '\n' ' ')"
+echo "== conf:    /etc/radio.conf: $(grep -v '^#' /etc/radio.conf 2>/dev/null | tr '\n' ' ')"
+[ -f /tmp/radio.log ] && { echo "== /tmp/radio.log (last 6):"; tail -n 6 /tmp/radio.log; }
+echo "== script:  $0"
+exit 0

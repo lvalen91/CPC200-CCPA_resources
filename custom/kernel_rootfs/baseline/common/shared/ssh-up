@@ -10,9 +10,10 @@
 #               rootfs:   a new ed25519 key, kept with `persist save`
 #               recovery: an ephemeral ed25519 key in RAM (/run/dropbear), never written to flash
 #             and if dropbearkey fails too: dropbear -R (it makes its keys on the first connection)
-#   keys      /run/ssh/authorized_keys (= /root/.ssh/authorized_keys): the rootfs's build-time keys
-#             (/etc/baseline/authorized_keys; recovery reads the copy the rootfs keeps in the archive as
-#             authorized_keys.rootfs) + the keys added with `persist add-key`
+#   keys      /run/ssh/authorized_keys (= /root/.ssh/authorized_keys): the build-time keys
+#             (/etc/baseline/authorized_keys, in the rootfs and, with AUTHORIZED_KEYS, in the recovery initramfs;
+#             recovery also reads the copy the rootfs keeps in the archive as authorized_keys.rootfs) + the keys
+#             added with `persist add-key`
 #   password  /etc/shadow -> /run/etc/shadow, seeded by `persist load` (archive copy after `passwd`, else
 #             the build default ROOT_PASSWORD_HASH)
 # Exit 0 if and only if dropbear is running afterwards; every reason it is not goes to stderr.
@@ -63,7 +64,8 @@ if [ -z "$REC" ]; then
 fi
 
 if [ -n "$REC" ]; then
-    srcs="$P/authorized_keys.rootfs $P/authorized_keys"
+    # recovery: its own build-time keys (AUTHORIZED_KEYS, in the initramfs), the rootfs's copy, the runtime keys
+    srcs="/etc/baseline/authorized_keys $P/authorized_keys.rootfs $P/authorized_keys"
 else
     srcs="/etc/baseline/authorized_keys $P/authorized_keys"
 fi

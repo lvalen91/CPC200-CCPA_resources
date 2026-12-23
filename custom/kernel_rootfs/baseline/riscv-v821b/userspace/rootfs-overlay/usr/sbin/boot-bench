@@ -1,0 +1,53 @@
+#!/bin/sh
+# boot-bench [N]: the boot's tool-link step timed again on the device (docs/kernel.md 9 item 31; iter15), plus
+# the fork+exec cost and the NOR read rate through the root file system (jffs2 + zlib since iteration 19). /init's extend_tools is repeated as it is (the rootfs BusyBox
+# installing its applet links, the dedupe loop with four [ -e ] tests per name, the rm of the duplicates, the
+# tools scan + ln) into /tmp/boot-bench/ulb, stamped from /proc/uptime (10 ms), N passes each (default 3):
+#   cold        after `sync; echo 3 > /proc/sys/vm/drop_caches` (the page cache and dentries of the test rootfs
+#               are gone, as at boot; jffs2 keeps its node tree, the mount-time scan is not repeated)
+#   cold-ra0    iter15-18 only (squashfs on mtdblock: read_ahead_kb = 0, 0.16 vs 0.17 s cold, no effect); since
+#               iteration 19 the kernel has no block layer and jffs2 reads page by page: skipped, says so
+#   warm        everything cached: the shell loop, the symlinks and the execs themselves
+#   hog         warm with a busy shell loop competing for the core = what the iter14 entropy kick did (the
+#               jitter loop runs in the /dev/random reader as a runnable task; QEMU saw 1.9-2.0 x)
+#   exec        100 x fork+exec of /bin/true (rescue BusyBox, tmpfs), 20 x `/mnt/root/bin/busybox true`
+#               (cached root), 100 x a `( : )` subshell -> ms each
+#   read        cold `cat /mnt/root/bin/busybox > /dev/null` -> MB/s (NOR read + zlib inflate per 4 KiB node)
+# Lines: "<cond> install A loop B rm C tools D total E s (n=N)". Nothing is left behind, readahead restored,
+# radios untouched. About 10-20 s. Compare with the boot: the stamp before "tools:" -> "tools:" (iter14/15: 0.69 ->
+# 1.33 s with the entropy kick sharing the core; iteration 16: "led:" -> "tools:", the kick runs after the step).
+N=${1:-3}
+command -v insmod > /dev/null 2>&1 || { echo "boot-bench: the test rootfs is not linked (no insmod on PATH)"; exit 1; }
+[ -x /mnt/root/bin/busybox ] || { echo "boot-bench: no /mnt/root/bin/busybox"; exit 1; }
+BB=/mnt/root/bin/busybox; D=/tmp/boot-bench/ulb
+MTD=$(grep '^mtd:rootfs ' /proc/mounts | cut -d' ' -f1-4)
+RA0=   # no block device under the jffs2 root (iteration 19): no readahead knob, cold-ra0 is skipped
+t() { read -r u _ < /proc/uptime; echo "$u"; }
+d() { awk "BEGIN { printf \"%.2f\", $2 - $1 }"; }
+drop() { sync; echo 3 > /proc/sys/vm/drop_caches; }
+step() {   # one extend_tools pass into $D
+    rm -rf $D; mkdir -p $D
+    n=0; t=; dup=
+    T0=$(t); $BB --install -s $D 2>/dev/null; T1=$(t)
+    for l in $D/*; do a=${l##*/}; if [ -e /bin/$a ] || [ -e /sbin/$a ] || [ -e /usr/bin/$a ] || [ -e /usr/sbin/$a ]; then dup="$dup $l"; else n=$((n + 1)); fi; done
+    T2=$(t); [ -n "$dup" ] && rm -f $dup; T3=$(t)
+    for f in /mnt/root/usr/bin/* /mnt/root/usr/sbin/*; do [ -x "$f" ] && t="$t $f"; done
+    [ -n "$t" ] && ln -sf $t $D/; T4=$(t)
+    echo "install $(d $T0 $T1) loop $(d $T1 $T2) rm $(d $T2 $T3) tools $(d $T3 $T4) total $(d $T0 $T4) s (n=$n)"
+}
+echo "boot-bench: $N passes each; rootfs ${MTD:-not mounted}; uptime $(t) s; MemFree $(awk '/MemFree/ { print $2 }' /proc/meminfo) kB"
+i=0; while [ $i -lt $N ]; do i=$((i + 1)); drop; echo "cold      $(step)"; done
+echo "cold-ra0  skipped (no block layer since iteration 19)"
+i=0; while [ $i -lt $N ]; do i=$((i + 1)); echo "warm      $(step)"; done
+sh -c 'while :; do :; done' & HOG=$!
+i=0; while [ $i -lt $N ]; do i=$((i + 1)); echo "hog       $(step)"; done
+kill $HOG 2>/dev/null; wait $HOG 2>/dev/null
+T0=$(t); i=0; while [ $i -lt 100 ]; do /bin/true; i=$((i + 1)); done; T1=$(t)
+i=0; while [ $i -lt 20 ]; do $BB true; i=$((i + 1)); done; T2=$(t)
+i=0; while [ $i -lt 100 ]; do ( : ); i=$((i + 1)); done; T3=$(t)
+echo "exec      $(awk "BEGIN { printf \"%.1f\", ($T1 - $T0) * 10 }") ms per /bin/true (rescue BusyBox, tmpfs); $(awk "BEGIN { printf \"%.1f\", ($T2 - $T1) * 50 }") ms per '$BB true' (cached root); $(awk "BEGIN { printf \"%.1f\", ($T3 - $T2) * 10 }") ms per fork"
+SZ=$(stat -c %s $BB 2>/dev/null || echo 951964); drop; T0=$(t); cat $BB > /dev/null; T1=$(t)
+echo "read      $SZ B of $BB cold in $(d $T0 $T1) s = $(awk "BEGIN { d = $T1 - $T0; if (d < 0.01) d = 0.01; printf \"%.1f\", $SZ / d / 1000000 }") MB/s (NOR read + jffs2 zlib); MemFree now $(awk '/MemFree/ { print $2 }' /proc/meminfo) kB"
+rm -rf /tmp/boot-bench
+echo "boot-bench: done (boot: iter14/15 0.64 s for the step with the entropy loop sharing the core; iter16: the led: -> tools: stamps, /proc/stat deltas on the tools: line)"
+exit 0

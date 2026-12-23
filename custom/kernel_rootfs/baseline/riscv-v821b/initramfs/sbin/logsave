@@ -1,0 +1,24 @@
+#!/bin/sh
+# logsave: the ONE deliberate flash write for logs. Copies /sys/fs/pstore/* and the current dmesg into a
+# timestamped directory under logsave/ on the writable jffs2 root (iteration 19: mtd2; the logo partition is
+# gone). Wear rule (/init header, docs/kernel.md 5): nothing writes the root on a schedule and logs live in RAM
+# and pstore; a copy goes to flash only when a human runs this command, never from a boot script or a daemon.
+# Refuses when less than 512 KiB would stay free (statfs already holds back the 7-block GC reserve).
+# `logsave list` shows what is there, `logsave rm NAME` removes one directory.
+# Root: /mnt/root in the initramfs (test image or rescue), / after a switch into a product rootfs.
+if grep -q '^mtd:rootfs /mnt/root jffs2 rw,' /proc/mounts; then MP=/mnt/root/logsave
+elif grep -q '^mtd:rootfs / jffs2 rw,' /proc/mounts; then MP=/logsave
+else echo "logsave: the jffs2 root (mtd:rootfs) is not mounted rw"; exit 1; fi
+mkdir -p $MP || { echo "logsave: cannot create $MP"; exit 1; }
+case $1 in
+    list) ls -la $MP; df -k $MP | tail -n 1; exit 0 ;;
+    rm) [ -n "$2" ] && rm -rf "$MP/$2" && echo "removed $2"; sync; exit 0 ;;
+esac
+free=$(df -k $MP | awk 'NR==2 {print $4}')
+[ "${free:-0}" -ge 512 ] || { echo "logsave: only ${free:-0} KiB free on the root, refusing (logsave list / logsave rm NAME)"; exit 1; }
+D=$MP/log-$(cat /etc/c2air-version | cut -d' ' -f3)-$(cut -d' ' -f1 /proc/uptime | tr -d .)
+mkdir -p "$D"
+n=0; for f in /sys/fs/pstore/*; do [ -f "$f" ] && { cp "$f" "$D/"; n=$((n + 1)); }; done
+dmesg > "$D/dmesg.txt"
+sync
+echo "logsave: $n pstore record(s) + dmesg ($(stat -c%s "$D/dmesg.txt") B) written to $D; root now $(df -k $MP | awk 'NR==2 {print $4}') KiB free"

@@ -1,0 +1,92 @@
+#!/bin/sh
+# radio-down wifi|bt|both: take the radio(s) down (docs/kernel.md 2 Radio; iteration 14 state model).
+#   bt:    HCIDEVDOWN (bt-attach down: the kernel's HCI_Reset goes out while the line discipline is live and
+#          is answered), SIGTERM to the holder (bt-attach / hciattach; the bt-attach holder does its own
+#          HCIDEVDOWN before it closes the port; no kill -9), wait for hci0 to go. The BT core keeps its
+#          firmware; its volatile state (scan enable, class) is cleared by that HCI_Reset (measured, iter13).
+#   wifi:  wlan0 administratively down. The modules stay while BT is still wanted: the BT core's firmware came
+#          with the fdrv's init (0509 SDK, iter13 finding 1), so the fdrv is the BT core's keeper too.
+#   both:  bt + wifi.
+#   Then, when nothing is wanted any more (/tmp/radio.state minus this set, and nothing visibly in use: wlan0
+#   not up, no hci0): rmmod aic8800_fdrv, rmmod aic8800_bsp, rmmod sunxi_mmc (or unbind 44021000.mmc when the
+#   host driver is built in) = regulator PD11 and reset PD17 low, chip unpowered. No half state: BT-only and
+#   Wi-Fi-only both end in this power-off; taking wifi and bt down one at a time keeps the modules until the
+#   second one goes.
+# Logs to /tmp/radio.log. The "done" line counts the kernel's <3>/<4> lines since this run's /dev/kmsg marker
+# (0/0 expected: the thread-stop lines of the vendor teardown are KERN_DEBUG since ours 0010).
+# Exit: 0 ok, 1 usage, 2 the host would not unload/unbind, 3 a module would not unload or hci0 stayed.
+WHAT=$1
+case $WHAT in wifi|bt|both) ;; *) echo "usage: radio-down wifi|bt|both"; exit 1 ;; esac
+L=/tmp/radio.log; S=/tmp/radio.state; HOST=44021000.mmc; DRV=/sys/bus/platform/drivers/sunxi-mmc
+t() { read -r u _ < /proc/uptime; echo "$u"; }
+say() { echo "$(t) radio-down $WHAT: $*" | tee -a $L; }
+pd() { v=$(devmem 0x420000a0 32 2>/dev/null) || { echo "PD11=? PD17=?"; return; }; echo "PD11=$(( (v >> 11) & 1 )) PD17=$(( (v >> 17) & 1 ))"; }
+T0=$(t); RC=0
+MARK="c2air radio-down $WHAT start $T0 pid $$"
+echo "<6>$MARK" > /dev/kmsg 2>/dev/null || MARK=
+since_r() { if [ -n "$MARK" ]; then dmesg -r | awk -v m="$MARK" 'f; index($0, m) { f = 1 }'; else dmesg -r; fi; }
+wlan0_up() { [ -d /sys/class/net/wlan0 ] && [ $(( $(cat /sys/class/net/wlan0/flags) & 1 )) -eq 1 ]; }
+
+bt_down() {
+    had=0
+    if [ -d /sys/class/bluetooth/hci0 ]; then
+        had=1; bt-attach down 0 2>&1 | tee -a $L
+    else
+        say "no hci0"
+    fi
+    for pf in /tmp/bt-attach.pid /tmp/hciattach.pid; do
+        p=$(cat $pf 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && kill -TERM "$p" && say "SIGTERM to holder $p ($pf)"
+        rm -f $pf
+    done
+    for p in $(pgrep -x bt-attach; pgrep -x hciattach); do kill -TERM "$p" 2>/dev/null && say "SIGTERM to holder $p"; done
+    n=0; while [ -d /sys/class/bluetooth/hci0 ]; do n=$((n + 1)); [ $n -gt 30 ] && { say "hci0 still present after 3 s (holder: $(pgrep -l -x bt-attach; pgrep -l -x hciattach))"; return 1; }; usleep 100000; done
+    [ $had -eq 1 ] && say "hci0 detached (BT core idle, firmware retained)"
+    return 0
+}
+wifi_down() {
+    if [ ! -d /sys/class/net/wlan0 ]; then say "no wlan0"
+    elif wlan0_up; then ip link set wlan0 down 2>/dev/null || ifconfig wlan0 down; say "wlan0 down"
+    else say "wlan0 already down"; fi
+}
+unload() {   # unload MODULE: rmmod it if loaded; 1 when it stays
+    grep -q "^$1 " /proc/modules || return 0
+    rmmod $1 2>&1 | tee -a $L
+    grep -q "^$1 " /proc/modules && { say "$1 would not unload (/proc/modules: $(grep "^$1 " /proc/modules))"; return 1; }
+    say "$1 unloaded"
+}
+power_off() {
+    unload aic8800_fdrv || RC=3
+    unload aic8800_bsp || RC=3
+    if grep -q '^sunxi_mmc ' /proc/modules; then
+        unload sunxi_mmc && say "host $HOST off with its driver: $(pd)" || RC=2
+    elif [ -e $DRV/$HOST ]; then
+        echo $HOST > $DRV/unbind 2>/dev/null && say "host $HOST unbound (built-in driver): $(pd)" || { say "unbind failed ($(pd))"; RC=2; }
+    else
+        say "host $HOST already off ($(pd))"
+    fi
+    rm -f $S
+}
+
+case $WHAT in
+    bt) bt_down || RC=3 ;;
+    wifi) wifi_down ;;
+    both) bt_down || RC=3; wifi_down ;;
+esac
+# still wanted: the state file minus this set, or anything visibly in use (a wlan0 someone set up by hand,
+# an hci0 that would not go)
+old=$(cat $S 2>/dev/null); W=0; B=0
+case "$old" in wifi|both) W=1 ;; esac
+case "$old" in bt|both) B=1 ;; esac
+case $WHAT in wifi) W=0 ;; bt) B=0 ;; both) W=0; B=0 ;; esac
+wlan0_up && W=1
+[ -d /sys/class/bluetooth/hci0 ] && B=1
+if [ $W -eq 0 ] && [ $B -eq 0 ]; then
+    power_off
+else
+    if [ $W -eq 1 ] && [ $B -eq 1 ]; then new=both; elif [ $W -eq 1 ]; then new=wifi; else new=bt; fi
+    echo "$new" > $S
+    say "modules stay: $new still wanted$( [ $new = bt ] && echo ' (BT-only state: wlan0 down, fdrv kept for the BT core)')"
+fi
+E3=$(since_r | grep -c '^<3>'); E4=$(since_r | grep -c '^<4>')
+say "done in $(awk "BEGIN{print $(t) - $T0}") s, rc $RC ($(pd)); kernel <3>/<4> lines since start: $E3/$E4"
+exit $RC

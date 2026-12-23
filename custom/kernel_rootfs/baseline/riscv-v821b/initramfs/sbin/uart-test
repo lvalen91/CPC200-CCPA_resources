@@ -1,0 +1,21 @@
+#!/bin/sh
+# uart-test [PORT]: UART0 (console) RX diagnosis from the telnet side while someone types on the 3-pad
+# header (hardware.md 3, "Why RX fails"). PORT defaults to ttyS0. Unchanged in iteration 2 except the
+# proc file name: the 8250 core registers its tty driver as "serial_8250" (8250_core.c driver_name).
+P=${1:-ttyS0}; BASE=0x42500000; [ "$P" = ttyS1 ] && BASE=0x42500400
+S=/proc/tty/driver/serial_8250
+echo "== $S (rx: counts bytes that reached the 8250 driver) =="
+grep -E "^(0|1):" $S
+echo "== /proc/interrupts (the uart line must count while bytes arrive) =="
+grep -E "ttyS|serial|uart|4250" /proc/interrupts
+echo "== registers at $BASE: IER IIR LCR MCR LSR (LSR bit0 = data ready, bit5 = THR empty) =="
+for off in 0x04 0x08 0x0c 0x10 0x14; do printf '  +%s = %s\n' $off "$(devmem $((BASE + off)) 32)"; done
+echo "== initramfs boot probe result: $(cat /tmp/uart0-rx 2>/dev/null) =="
+echo "== 5 s raw capture on /dev/$P (type on the pads now) =="
+stty -F /dev/$P raw -echo 2>/dev/null
+( hexdump -C /dev/$P & echo $! > /tmp/uart-test.pid; wait ) &
+sleep 5
+kill "$(cat /tmp/uart-test.pid)" 2>/dev/null
+stty -F /dev/$P sane 2>/dev/null
+echo "== after: $(grep -E "^0:" $S)"
+echo "reading: rx count moved + bytes shown = RX works; LSR bit0 set but rx 0 = IRQ never fires; nothing = pad/mux"

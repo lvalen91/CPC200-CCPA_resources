@@ -52,6 +52,12 @@ build_musl() {
         untar "$SRC/musl-$MUSL_VER.tar.gz" "$UBUILD/musl-$MUSL_VER"
         xsh "cd '$UBUILD/musl-$MUSL_VER' && CC='${CROSS_COMPILE}gcc' CROSS_COMPILE='$CROSS_COMPILE' ./configure --prefix='$MUSL_PREFIX' --target='$MUSL_TARGET' --enable-wrapper=gcc > '$UBUILD/musl.log' 2>&1 && make -j$JOBS >> '$UBUILD/musl.log' 2>&1 && make install >> '$UBUILD/musl.log' 2>&1"
     fi
+    # A compiler whose -pthread spec adds -latomic (the C2Air's vendor riscv32 GCC) needs its libatomic in this
+    # sysroot: the musl-gcc wrapper replaces the compiler's library path with this one.
+    if [ "$DRY" != 1 ]; then
+        la=$("${CROSS_COMPILE}gcc" -print-file-name=libatomic.a 2>/dev/null)
+        case $la in /*) [ -f "$la" ] && [ ! -f "$MUSL_PREFIX/lib/libatomic.a" ] && cp "$la" "$MUSL_PREFIX/lib/" ;; esac
+    fi
     note "kernel UAPI headers into the musl sysroot (musl ships none)"
     # Out of tree (O=): an in-tree headers_install leaves the source "not clean" and every later
     # O= kernel build then refuses to run.

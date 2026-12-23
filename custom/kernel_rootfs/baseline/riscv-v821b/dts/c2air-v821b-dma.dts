@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0
+// Variant of c2air-v821b.dts, which is derived from f-io/LIVI sun300i-v821b-livi-link.dts
+// (https://github.com/f-io/LIVI; project GPL-3.0-or-later, upstream SPDX tag GPL-2.0 kept), read at 9.4.0.
+// Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
+// Modified 2026-10-17 to 2026-10-28.
+/*
+ * C2Air with the DMA controller enabled and spi1 routed through it. OPTIONAL variant, built with
+ * `build.sh c2air` + `DMA=1` (config/dma.cfg adds CONFIG_DMA_SUN6I); the default image keeps spi1 on PIO.
+ *
+ * Grounding (docs/kernel.md "DMA"): the stock "allwinner,dma-v108" driver is sun6i-dma with the H6/D1
+ * configuration, its IRQ accessors read enable at base + 4*i and status at base + 0x10 + 4*i (the
+ * mainline offsets). iter2 ran this wiring and hit the mainline handler's num_pchans / 8 == 0 loop
+ * (patches-ours/0004 fixes it): the first LED frame did go out through DMA, its completion IRQ was never
+ * acknowledged, the kernel disabled the line and later transfers timed out. Not proven live since.
+ * DRQ 23 both directions = the stock spi1 node (KDTB:1410 `dmas = <&dma 23>, <&dma 23>`).
+ */
+#include "c2air-v821b.dts"
+
+/ {
+	model = "Carlinkit C2Air (Allwinner V821B), spi1 DMA variant";
+};
+
+&dma {
+	status = "okay";
+};
+
+&spi1 {
+	dmas = <&dma 23>, <&dma 23>;
+	dma-names = "tx", "rx";
+};

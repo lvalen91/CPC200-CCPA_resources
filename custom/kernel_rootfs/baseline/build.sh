@@ -23,7 +23,7 @@
 #   measure    kernels nousb / recovery-usb-vfat / default-nossh / default: sizes, fail one over KERNEL_MAX
 #
 # variables (0|1 unless noted); variant names: default = RECOVERY_USB=1 RECOVERY_EXFAT=1 RECOVERY_SSH=1
-#   BOARD=arm-imx6ul  TOP=/tmp/ccpa-baseline-build (never under ~/Documents)  JOBS=<n>  CROSS_COMPILE=<prefix>
+#   BOARD=arm-imx6ul  TOP=/tmp/ccpa-baseline-build (never inside the working tree)  JOBS=<n>  CROSS_COMPILE=<prefix>
 #   RECOVERY_USB=1    USB storage in the recovery initramfs (forces USB_HOST=1, USB_VFAT_BUILTIN=1): one
 #                     scan at recovery start, the first FAT32/exFAT data partition read-write at /mnt/usb
 #   RECOVERY_EXFAT=1  exFAT built in (with RECOVERY_USB=1; else recovery reads FAT only)
@@ -40,7 +40,9 @@
 #   EXFATPROGS=0      mkfs.exfat/fsck.exfat in the rootfs
 #   ROOT_PASSWORD_HASH=<sha512-crypt>  root's password for SSH in recovery and rootfs; default: the
 #                     documented DEV DEFAULT password 'baseline' (change it on the unit with passwd)
-#   AUTHORIZED_KEYS=<file>  public keys baked into the rootfs (optional: password login works without)
+#   AUTHORIZED_KEYS=<file>  public keys baked into the rootfs and the recovery initramfs; default: the owner's
+#                     bench dev key keys/ocbm-bench-dev.pub (keys/README.md). Use your own for images you distribute;
+#                     AUTHORIZED_KEYS= (empty) bakes no key (password login still works).
 #   SOURCE_DATE_EPOCH=<s>   reproducible timestamps (kernel, squashfs, release string)
 #
 # Output never contains unit identity: the kernel partition image for a unit is made afterwards on
@@ -72,7 +74,7 @@ DEV_PASSWORD_HASH='$6$ccpabaseline$aftqJ6/WGLuW3tRlRn8/0qxWZXbBFGlwicphA3fJELY5Z
 : "${BOARD:=arm-imx6ul}" "${TOP:=/tmp/ccpa-baseline-build}"
 : "${RECOVERY_USB:=1}" "${RECOVERY_EXFAT:=1}" "${RECOVERY_SSH:=1}" "${USB_HOST:=0}" "${USB_VFAT_BUILTIN:=0}"
 : "${RADIO_MODULES:=1}" "${RADIO_FW:=1}" "${RADIO_TOOLS:=1}" "${RADIO_DT:=all}" "${MTD_UTILS:=1}" "${EXFATPROGS:=0}"
-: "${AUTHORIZED_KEYS:=}" "${ALLOW_NO_SSH_KEYS:=0}" "${ROOT_PASSWORD_HASH:=$DEV_PASSWORD_HASH}"
+: "${AUTHORIZED_KEYS:=$(cd "$(dirname "$0")" && pwd)/keys/ocbm-bench-dev.pub}" "${ALLOW_NO_SSH_KEYS:=0}" "${ROOT_PASSWORD_HASH:=$DEV_PASSWORD_HASH}"
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
 
 log() { printf '[%s-build] %s\n' "$BOARD" "$*"; }
@@ -91,6 +93,7 @@ done
 [ "$RADIO_MODULES" = 1 ] || RADIO_TOOLS=0
 case $RADIO_DT in
     all) RADIOS="none iw416 rtl8822cs rtl8822bs" ;;
+    board) RADIOS= ;;
     none | iw416 | rtl8822cs | rtl8822bs) RADIOS=$RADIO_DT ;;
     *) die "RADIO_DT=$RADIO_DT: all|none|iw416|rtl8822cs|rtl8822bs" ;;
 esac
@@ -101,11 +104,23 @@ case $ROOT_PASSWORD_HASH in
 esac
 case $ROOT_PASSWORD_HASH in *[!./0-9A-Za-z\$=]*) die "ROOT_PASSWORD_HASH has characters sha512-crypt does not use" ;; esac
 [ "${#ROOT_PASSWORD_HASH}" -ge 90 ] || die "ROOT_PASSWORD_HASH is too short for sha512-crypt"
-case $TOP in "$HOME"/Documents*) die "TOP=$TOP is under ~/Documents (iCloud-synced; build output must live outside, see CLAUDE.md)" ;; esac
+REPO_ROOT=$(cd "$HERE/.." && pwd)
+case $TOP in "$REPO_ROOT" | "$REPO_ROOT"/*) die "TOP=$TOP is inside the working tree $REPO_ROOT (it may be cloud-synced; build output must live outside, see CLAUDE.md)" ;; esac
 [ -d "$HERE/$BOARD" ] && [ -r "$HERE/$BOARD/board.env" ] || die "no board $BOARD in $HERE"
+# AUTHORIZED_KEYS goes into the recovery initramfs (kernel step) and the rootfs: checked once, before either.
+if [ -n "$AUTHORIZED_KEYS" ] && [ "$DRY" != 1 ]; then
+    [ -r "$AUTHORIZED_KEYS" ] || die "cannot read AUTHORIZED_KEYS=$AUTHORIZED_KEYS"
+    grep -q 'PRIVATE KEY' "$AUTHORIZED_KEYS" && die "AUTHORIZED_KEYS is a PRIVATE key; give the .pub"
+    grep -Eqv '^(ssh-ed25519|ecdsa-sha2-|ssh-rsa|sk-ssh-ed25519@|sk-ecdsa-sha2-|#|$)' "$AUTHORIZED_KEYS" \
+        && die "AUTHORIZED_KEYS has lines that are not OpenSSH public keys"
+fi
 
 . "$HERE/common/versions.env"
 . "$HERE/$BOARD/board.env"
+# A board with its own kernel builder (riscv-v821b: kernel/build.sh) builds one image and no per-radio DTBs.
+BOARD_KBUILD=
+[ -f "$HERE/$BOARD/kernel/build.sh" ] && BOARD_KBUILD=$HERE/$BOARD/kernel/build.sh
+[ -n "$BOARD_KBUILD" ] && { RADIO_DT=board; RADIOS=; RECOVERY_USB=0; RECOVERY_EXFAT=0; }
 
 if [ "$DRY" != 1 ]; then
     [ "$(uname -s)" = Linux ] || die "real builds run on a Linux host (Lima VM); --dry-run works anywhere"
@@ -137,9 +152,10 @@ export KBUILD_BUILD_USER=baseline KBUILD_BUILD_HOST=ccpa LOCALVERSION=
 # RADIO_TOOLS=1: the binaries the rootfs step copies from $UOUT (paths relative to it and to the rootfs).
 RADIO_TOOL_BINS="usr/sbin/iw usr/sbin/wpa_supplicant usr/sbin/wpa_cli usr/sbin/wpa_passphrase usr/bin/btmgmt
 usr/bin/hciconfig usr/bin/hcitool usr/sbin/hostapd"
-# Revision 8: the names the OCBM overlay's programs have in the stock OCBM layout (/usr/sbin/<daemon>); the
-# rootfs carries only these symlinks into /opt/ocbm/bin, dangling until an overlay is loaded (README §7.0e).
-OCBM_OVERLAY_LINKS="ocbmd btd carplayd"
+# The names the OCBM set's programs have in the stock OCBM layout (/usr/sbin/<program>): every `bin` line of
+# common/shared/ocbm-set, the one OCBM set (never a subset). The rootfs carries only these symlinks into
+# /opt/ocbm/bin, dangling until an overlay is loaded (README §7.0e).
+OCBM_OVERLAY_LINKS=$(awk '$1 == "bin" { print $2 }' "$HERE/common/shared/ocbm-set" | tr '\n' ' ')
 
 RECOVERY_NEEDS="sh cat dd echo printf test hexdump ifconfig kill ln ls mkdir mount umount mv chmod nc ps rm rmdir
 setsid cttyhack sha256sum sleep stty switch_root sync telnetd udhcpd wc flashcp flash_eraseall reboot dmesg rx
@@ -191,7 +207,7 @@ fetch_pinned() { # name url sha256 file
 }
 
 fw_entries() {
-    [ "$RADIO_MODULES" = 1 ] && [ "$RADIO_FW" = 1 ] || return 0
+    [ "$RADIO_MODULES" = 1 ] && [ "$RADIO_FW" = 1 ] && [ "${LINUX_FW:-1}" = 1 ] || return 0
     printf '%s\n' "$FW_IW416" "$FW_RTL8822CS_WIFI" "$FW_RTL8822CS_BT" "$FW_RTL8822CS_BTCFG" "$FW_RTL8822BS_WIFI"
 }
 
@@ -266,7 +282,8 @@ shadow_default() {
 }
 
 initramfs_list() { # writes $OUTV/initramfs.list
-    I=$HERE/$BOARD/initramfs
+    I=$HERE/common/initramfs
+    IB=$HERE/$BOARD/${RECOVERY_DIR:-initramfs}
     S=$HERE/common/shared
     R=$HERE/common/rootfs/etc
     L=$OUTV/initramfs.list
@@ -297,7 +314,7 @@ initramfs_list() { # writes $OUTV/initramfs.list
         echo "file /init $I/init 0755 0 0"
         echo "file /sbin/reboot $I/reboot 0755 0 0"
         echo "file /sbin/flash-rootfs $I/flash-rootfs 0755 0 0"
-        echo "file /sbin/flash-kernel $I/flash-kernel 0755 0 0"
+        echo "file /sbin/flash-kernel $IB/flash-kernel 0755 0 0"
         echo "file /lib/baseline/flash-lib.sh $I/flash-lib.sh 0644 0 0"
         echo "file /lib/baseline/mtd.sh $S/mtd.sh 0644 0 0"
         for f in net-up net-down ocbm-identity ocbm-banner persist; do echo "file /sbin/$f $S/$f 0755 0 0"; done
@@ -317,6 +334,8 @@ initramfs_list() { # writes $OUTV/initramfs.list
             [ "$ROOT_PASSWORD_HASH" = "$DEV_PASSWORD_HASH" ] && echo "file /etc/baseline/dev-password $OUTV/empty 0644 0 0"
             echo "slink /etc/shadow /run/etc/shadow 0777 0 0"
             echo "slink /root/.ssh /run/ssh 0777 0 0"
+            # the same build-time keys as the rootfs, so a freshly flashed unit admits them in recovery too
+            [ -n "$AUTHORIZED_KEYS" ] && echo "file /etc/baseline/authorized_keys $AUTHORIZED_KEYS 0600 0 0"
         fi
         if [ "$RECOVERY_USB" = 1 ]; then
             echo "file /sbin/usb-mount $S/usb-mount 0755 0 0"
@@ -334,9 +353,9 @@ initramfs_list() { # writes $OUTV/initramfs.list
 }
 
 release_string() {
-    if [ "$DRY" = 1 ]; then echo "ccpa-baseline $V (date at build time)"; return 0; fi
+    if [ "$DRY" = 1 ]; then echo "${RELEASE_PREFIX:-ccpa-baseline} $V (date at build time)"; return 0; fi
     if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then d=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y%m%dT%H%MZ); else d=$(date -u +%Y%m%dT%H%MZ); fi
-    echo "ccpa-baseline $V linux-$KVER busybox-$BUSYBOX_VER dropbear-$DROPBEAR_VER $d"
+    echo "${RELEASE_PREFIX:-ccpa-baseline} $V linux-$KVER busybox-$BUSYBOX_VER dropbear-$DROPBEAR_VER $d"
 }
 
 # build_kernel: sets KERNEL_FITS=1|0 and KERNEL_SIZE; dies on anything but an oversize image.
@@ -385,6 +404,8 @@ build_kernel() {
     # shellcheck disable=SC2086
     x make -C "$KDIR" O="$KOBJ" ARCH="$KARCH" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" zImage modules $DTBS
     ZI=$KOBJ/arch/arm/boot/zImage
+    # a previous build's modules (another KVER) must not stay beside this one's and reach the rootfs
+    x rm -rf "$OUTV/modules"
     x make -C "$KDIR" O="$KOBJ" ARCH="$KARCH" CROSS_COMPILE="$CROSS_COMPILE" INSTALL_MOD_PATH="$OUTV/modules" \
         INSTALL_MOD_STRIP=1 DEPMOD="$(command -v depmod || echo depmod)" modules_install
     if [ "$DRY" = 1 ]; then
@@ -410,7 +431,32 @@ build_kernel() {
     done
 }
 
+# build_kernel_board: a board with its own kernel builder (kernel/build.sh): this script supplies the shared
+# recovery initramfs list and takes the boot image, modules and board firmware back into $OUTV.
+build_kernel_board() {
+    derive_variant
+    note "kernel variant $V via $BOARD/kernel/build.sh (board kernel builder)"
+    if [ "$DRY" != 1 ]; then
+        [ -x "$UOUT/recovery/busybox" ] || die "no recovery busybox at $UOUT/recovery, run the userspace step first"
+        for a in $RECOVERY_NEEDS; do
+            grep -q "/$a\$" "$UOUT/recovery/busybox.links" || die "recovery busybox lacks '$a' (common/busybox/recovery.applets)"
+        done
+        mkdir -p "$OUTV"
+        release_string > "$OUTV/release"
+    fi
+    initramfs_list
+    KB=$TOP/kernel-board
+    x env TOP="$KB" INITRAMFS_LIST="$OUTV/initramfs.list" CROSS_COMPILE="$KERNEL_CROSS_COMPILE" JOBS="$JOBS" \
+        bash "$BOARD_KBUILD" c2air source config build pack check
+    x rm -rf "$OUTV/modules" "$OUTV/firmware-board"
+    x cp -R "$KB/out/modules" "$OUTV/modules"
+    x cp -R "$KB/out/firmware" "$OUTV/firmware-board"
+    x cp "$KB/out/boot.img" "$OUTV/$DTS_NAME-boot.img"
+    xsh "cd '$OUTV' && sha256sum '$DTS_NAME-boot.img' > '$DTS_NAME-boot.img.sha256'"
+}
+
 step_kernel() {
+    if [ -n "$BOARD_KBUILD" ]; then build_kernel_board; return 0; fi
     build_kernel
     [ "$KERNEL_FITS" = 1 ] || die "variant $V: image is $((KERNEL_SIZE - KERNEL_MAX)) B too large for the vendor U-Boot"
 }
@@ -443,6 +489,26 @@ step_measure() {
 }
 
 # ------------------------------------------------------------------------------------------- userspace
+# BOARD_C_TOOLS (board.env): "<source under the board dir>:<rootfs path> ...", each one static C file.
+build_board_c_tools() {
+    [ -n "${BOARD_C_TOOLS:-}" ] || return 0
+    : "${TARGET_CC:=$UBUILD/musl-sysroot/bin/musl-gcc}"
+    for t in $BOARD_C_TOOLS; do
+        src=${t%%:*} dst=${t#*:}
+        note "board tool $dst ($BOARD/$src), static"
+        x mkdir -p "$UBUILD/board-tools" "$UOUT/$(dirname "$dst")"
+        # BOARD_C_TOOLS_CFLAGS replaces the musl build for freestanding tools (their own _start, no libc)
+        if [ -n "${BOARD_C_TOOLS_CFLAGS:-}" ]; then
+            # shellcheck disable=SC2086
+            x "${CROSS_COMPILE}gcc" $BOARD_C_TOOLS_CFLAGS -static -o "$UBUILD/board-tools/${dst##*/}" "$HERE/$BOARD/$src"
+        else
+            x "$TARGET_CC" -static -Os -Wall -Wextra -o "$UBUILD/board-tools/${dst##*/}" "$HERE/$BOARD/$src"
+        fi
+        x "${CROSS_COMPILE}strip" -o "$UOUT/$dst" "$UBUILD/board-tools/${dst##*/}"
+        assert_static "$UOUT/$dst"
+    done
+}
+
 step_userspace() {
     note "userspace (static, $MUSL_TARGET) -> $UOUT"
     x mkdir -p "$UBUILD" "$UOUT/bin" "$UOUT/usr/sbin" "$UOUT/usr/libexec" "$UOUT/recovery"
@@ -455,6 +521,7 @@ step_userspace() {
     [ "$MTD_UTILS" = 1 ] && build_mtd_utils
     [ "$RADIO_MODULES" = 1 ] && build_hciup
     build_ocbm_accessory
+    build_board_c_tools
     if [ "$RADIO_TOOLS" = 1 ]; then
         build_libnl
         build_iw
@@ -476,6 +543,7 @@ step_rootfs() {
     # Since 2026-10-20 SSH also takes root's password, so a rootfs without baked keys is usable;
     # ALLOW_NO_SSH_KEYS is accepted and no longer needed.
     [ -n "$AUTHORIZED_KEYS" ] || log "no AUTHORIZED_KEYS: SSH by password until keys are added (persist add-key FILE)"
+    case $AUTHORIZED_KEYS in */keys/ocbm-bench-dev.pub) log "SSH key: the repository's bench dev key (keys/README.md); set AUTHORIZED_KEYS=<your .pub> for your own images" ;; esac
     [ "$ROOT_PASSWORD_HASH" = "$DEV_PASSWORD_HASH" ] \
         && log "root password = the documented DEV DEFAULT 'baseline' (ROOT_PASSWORD_HASH not set): change it with passwd on the unit"
     if [ "$DRY" != 1 ]; then
@@ -524,6 +592,12 @@ step_rootfs() {
     # file against the musl sysroot of that tree) instead of a full userspace rebuild
     [ "$DRY" = 1 ] || [ -x "$UOUT/usr/sbin/ocbm-accessory" ] || build_ocbm_accessory
     x cp "$UOUT/usr/sbin/ocbm-accessory" "$W/usr/sbin/ocbm-accessory"
+    for t in ${BOARD_C_TOOLS:-}; do
+        dst=${t#*:}
+        [ "$DRY" = 1 ] || [ -x "$UOUT/$dst" ] || build_board_c_tools
+        x mkdir -p "$W/$(dirname "$dst")"
+        x cp "$UOUT/$dst" "$W/$dst"
+    done
     if [ "$RADIO_TOOLS" = 1 ]; then
         # revision 8: hostapd joins the radio tools; an older userspace tree gets it built here
         [ "$DRY" = 1 ] || [ -x "$UOUT/usr/sbin/hostapd" ] || build_hostapd
@@ -541,11 +615,12 @@ step_rootfs() {
     fi
     # macOS Finder/AppleDouble files in a tree edited on the Mac must never reach the image (B7).
     xsh "find '$W' \( -name .DS_Store -o -name '._*' \) -exec rm -f {} +"
-    for f in net-up net-down ocbm-identity ocbm-banner persist ssh-up usb-mount; do
+    for f in net-up net-down ocbm-identity ocbm-banner persist ssh-up usb-mount usb-primer; do
         x cp "$HERE/common/shared/$f" "$W/usr/sbin/$f"
     done
     x cp "$HERE/common/shared/mtd.sh" "$W/lib/baseline/mtd.sh"
     x cp "$HERE/$BOARD/board.env" "$HERE/common/usb-ids.conf" "$HERE/common/ncm.conf" "$W/etc/baseline/"
+    [ -n "${BOARD_HOSTNAME:-}" ] && xsh "echo '$BOARD_HOSTNAME' > '$W/etc/hostname'"
     x cp "$OUTV/release" "$W/etc/baseline-release"
     # Revision 8: the OCBM overlay's mount point and the stock layout's names into it (/script, /usr/sbin/<daemon>).
     # Only names: no OCBM program is in this image (ocbm-overlay, README §7.0e).
@@ -567,14 +642,17 @@ step_rootfs() {
     xsh "chmod 0755 '$W/init' '$W/etc/init.d/rcS' && find '$W/usr/sbin' -type f -exec chmod 0755 {} +"
     [ "$RADIO_TOOLS" = 1 ] && x chmod 0755 "$W/etc/baseline/udhcpc.sh"
     note "kernel modules of variant $V (radio + storage; nothing loads them at boot)"
-    xsh "cp -R '$OUTV/modules/lib/modules/.' '$W/lib/modules/' && rm -f '$W'/lib/modules/*/build '$W'/lib/modules/*/source"
+    xsh "cp -R '$OUTV/modules/lib/modules/$KVER' '$W/lib/modules/' && rm -f '$W'/lib/modules/*/build '$W'/lib/modules/*/source"
     if [ "$RADIO_MODULES" = 1 ] && [ "$RADIO_FW" = 1 ]; then
         note "radio firmware + regulatory.db (for the modules, never loaded at boot)"
         fw_entries | while read -r path sha tag; do
             x mkdir -p "$W/lib/firmware/$(dirname "$path")"
             x cp "$SRC/firmware/$path" "$W/lib/firmware/$path"
         done
+        x mkdir -p "$W/lib/firmware"
         xsh "tar -xJf '$SRC/wireless-regdb-$REGDB_VER.tar.xz' -C '$TOP' && cp '$TOP/wireless-regdb-$REGDB_VER/regulatory.db' '$W/lib/firmware/'"
+        # a board kernel builder's own radio firmware (riscv-v821b: the AIC8800 set)
+        [ -d "$OUTV/firmware-board" ] && x cp -R "$OUTV/firmware-board/." "$W/lib/firmware/"
     fi
     note "checks: no .DS_Store/._* left, etc/mdev.conf present, every rootfs script parses"
     xsh "[ -z \"\$(find '$W' \( -name .DS_Store -o -name '._*' \) -print)\" ]" || die "a macOS metadata file is still in $W"
@@ -612,6 +690,13 @@ for s in $STEPS; do
     "step_$s"
 done
 derive_variant
+if [ -n "$BOARD_KBUILD" ]; then
+    note "next (per unit; nothing here touches a device):
+  1. recovery shell: flash-kernel <$DTS_NAME-boot.img|host:port> <sha256 from $OUTV/$DTS_NAME-boot.img.sha256>
+  2. recovery shell: flash-rootfs <rootfs.img|host:port> <sha256 from $OUTV/rootfs.img.sha256>
+  host:port: python3 -I $HERE/common/tools/serve_once.py <file>   (see README, Install flow)"
+    exit 0
+fi
 note "next (host, per unit; nothing here touches a device):
   1. python3 -I $HERE/$BOARD/tools/stage_kernel.py --mtd0 <uboot dump> --mtd1 <current kernel dump> \\
        --zimage $OUTV/ccpa-baseline-<radio>.zimg --unit-info <unit_info.txt> --out <kernel-part.img>

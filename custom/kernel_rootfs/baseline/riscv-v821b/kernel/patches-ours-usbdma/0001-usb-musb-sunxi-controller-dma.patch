@@ -1,0 +1,681 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] usb: musb: sunxi: drive the controller's own DMA engine (V821 "inner DMA")
+
+OPTIONAL (build.sh USBDMA=1, off in the default image). The Allwinner USB controller carries its own
+DMA engine, the "UDC Inner DMA" of the stock kernel: not Mentor's HSDMA (nothing at 0x200) and not a
+request line into the SoC DMAC (the stock udc node has no dmas). Register block at controller base +
+0x500, decoded from the stock UDC (c2air docs/hardware.md 8a; the fields are the exact bfoz words of
+sunxi_udc_dma_set_config): INTE 0x500 (16 bit), INTS 0x504 (write 1 to clear), per channel at
+0x540 + 16n: CFN ([31] start, [26:16] packet size, [4] OUT, [3:0] endpoint), ADDR, BC, RESIDUAL. The
+engine moves whole packets on the endpoint's DMA request (MUSB request mode 1, AutoSet/AutoClear) and
+interrupts on the controller's own line when BC bytes are done; a short OUT packet raises the endpoint
+interrupt instead, which the glue IRQ path finishes (stop, count BC - RESIDUAL, PIO the tail).
+Driven like Inventra's engine (MUSB_DMA_INVENTRA) with a new sunxi_dma.c; the glue maps only 0x400
+bytes, so the block is mapped by the controller itself. Runtime knobs and counters under
+/sys/module/musb_hdrc/parameters/sunxi_dma_*. GPL-2.0, as drivers/usb/musb.
+---
+--- a/drivers/usb/musb/Kconfig
++++ b/drivers/usb/musb/Kconfig
+@@ -151,6 +151,14 @@
+ 	help
+ 	  Enable DMA transfers using Mentor's engine.
+ 
++config USB_SUNXI_DMA
++	bool 'Allwinner USB controller DMA'
++	depends on USB_MUSB_SUNXI
++	help
++	  Enable transfers through the Allwinner USB controller's own DMA engine
++	  (the "inner DMA" of the vendor UDC, register block at 0x500). Written
++	  for the V821; sunxi_dma.c has the register model.
++
+ config USB_TI_CPPI41_DMA
+ 	bool 'TI CPPI 4.1'
+ 	depends on (ARCH_OMAP || ARCH_DAVINCI_DA8XX) && DMADEVICES
+--- a/drivers/usb/musb/Makefile
++++ b/drivers/usb/musb/Makefile
+@@ -33,4 +33,5 @@
+ musb_hdrc-$(CONFIG_USB_INVENTRA_DMA)		+= musbhsdma.o
+ musb_hdrc-$(CONFIG_USB_TUSB_OMAP_DMA)		+= tusb6010_omap.o
+ musb_hdrc-$(CONFIG_USB_UX500_DMA)		+= ux500_dma.o
++musb_hdrc-$(CONFIG_USB_SUNXI_DMA)		+= sunxi_dma.o
+ musb_hdrc-$(CONFIG_USB_TI_CPPI41_DMA)		+= musb_cppi41.o
+--- a/drivers/usb/musb/musb_core.h
++++ b/drivers/usb/musb/musb_core.h
+@@ -143,6 +143,7 @@
+  */
+ struct musb_platform_ops {
+ 
++#define MUSB_DMA_SUNXI		BIT(10)
+ #define MUSB_G_NO_SKB_RESERVE	BIT(9)
+ #define MUSB_DA8XX		BIT(8)
+ #define MUSB_PRESERVE_SESSION	BIT(7)
+--- a/drivers/usb/musb/musb_dma.h
++++ b/drivers/usb/musb/musb_dma.h
+@@ -73,6 +73,13 @@
+ #define musb_dma_inventra(musb)		0
+ #endif
+ 
++/* the Allwinner controller's own engine: driven like Inventra's, see sunxi_dma.c */
++#ifdef CONFIG_USB_SUNXI_DMA
++#define musb_dma_sunxi(musb)		(musb->ops->quirks & MUSB_DMA_SUNXI)
++#else
++#define musb_dma_sunxi(musb)		0
++#endif
++
+ #if defined(CONFIG_USB_TI_CPPI41_DMA)
+ #define	is_cppi_enabled(musb)		musb_dma_cppi41(musb)
+ #else
+--- a/drivers/usb/musb/musb_gadget.c
++++ b/drivers/usb/musb/musb_gadget.c
+@@ -21,6 +21,7 @@
+ 
+ #include "musb_core.h"
+ #include "musb_trace.h"
++#include "sunxi_dma.h"
+ 
+ 
+ /* ----------------------------------------------------------------------- */
+@@ -604,7 +605,9 @@
+ 		 * file_storage and f_mass_storage drivers
+ 		 */
+ 
+-		if (request->short_not_ok && fifo_count == musb_ep->packet_sz)
++		if ((request->short_not_ok ||
++		     (musb_dma_sunxi(musb) && sunxi_musb_dma_rx_enabled())) &&
++		    fifo_count == musb_ep->packet_sz)
+ 			use_mode_1 = 1;
+ 		else
+ 			use_mode_1 = 0;
+@@ -644,7 +647,23 @@
+ 	 */
+ 
+ 				/* Experimental: Mode1 works with mass storage use cases */
+-				if (use_mode_1) {
++				if (use_mode_1 && musb_dma_sunxi(musb)) {
++					/*
++					 * Allwinner engine: request mode 1 stays set; the
++					 * stock UDC's order is DMAMODE, then AUTOCLEAR +
++					 * DMAENAB. A short packet raises the endpoint
++					 * interrupt and the glue finishes the transfer.
++					 */
++					csr |= MUSB_RXCSR_DMAMODE;
++					musb_writew(epio, MUSB_RXCSR, csr);
++					csr |= MUSB_RXCSR_AUTOCLEAR | MUSB_RXCSR_DMAENAB;
++					musb_writew(epio, MUSB_RXCSR, csr);
++					transfer_size = min_t(unsigned int,
++							request->length -
++							request->actual,
++							channel->max_len);
++					musb_ep->dma->desired_mode = 1;
++				} else if (use_mode_1) {
+ 					csr |= MUSB_RXCSR_AUTOCLEAR;
+ 					musb_writew(epio, MUSB_RXCSR, csr);
+ 					csr |= MUSB_RXCSR_DMAENAB;
+@@ -872,7 +891,7 @@
+ 		request->actual += musb_ep->dma->actual_len;
+ 
+ #if defined(CONFIG_USB_INVENTRA_DMA) || defined(CONFIG_USB_TUSB_OMAP_DMA) || \
+-	defined(CONFIG_USB_UX500_DMA)
++	defined(CONFIG_USB_UX500_DMA) || defined(CONFIG_USB_SUNXI_DMA)
+ 		/* Autoclear doesn't clear RxPktRdy for short packets */
+ 		if ((dma->desired_mode == 0 && !hw_ep->rx_double_buffered)
+ 				|| (dma->actual_len
+@@ -913,7 +932,7 @@
+ 		csr = musb_readw(epio, MUSB_RXCSR);
+ 	}
+ #if defined(CONFIG_USB_INVENTRA_DMA) || defined(CONFIG_USB_TUSB_OMAP_DMA) || \
+-	defined(CONFIG_USB_UX500_DMA)
++	defined(CONFIG_USB_UX500_DMA) || defined(CONFIG_USB_SUNXI_DMA)
+ exit:
+ #endif
+ 	/* Analyze request (the common PIO case passes the one RXCSR read above, no second read) */
+--- a/drivers/usb/musb/sunxi.c
++++ b/drivers/usb/musb/sunxi.c
+@@ -24,6 +24,7 @@
+ #include <linux/usb/usb_phy_generic.h>
+ #include <linux/workqueue.h>
+ #include "musb_core.h"
++#include "sunxi_dma.h"
+ 
+ /*
+  * Register offsets, note sunxi musb has a different layout then most
+@@ -198,6 +199,9 @@
+ 	if (musb->int_rx)
+ 		writew(musb->int_rx, musb->mregs + SUNXI_MUSB_INTRRX);
+ 
++	/* controller DMA completions and short OUT packets of mode-1 transfers (same IRQ line) */
++	sunxi_musb_dma_irq(musb);
++
+ 	musb_interrupt(musb);
+ 
+ 	spin_unlock_irqrestore(&musb->lock, flags);
+@@ -318,6 +322,7 @@
+ 	clear_bit(SUNXI_MUSB_FL_ENABLED, &glue->flags);
+ }
+ 
++#ifndef CONFIG_USB_SUNXI_DMA
+ static struct dma_controller *
+ sunxi_musb_dma_controller_create(struct musb *musb, void __iomem *base)
+ {
+@@ -327,6 +332,7 @@
+ static void sunxi_musb_dma_controller_destroy(struct dma_controller *c)
+ {
+ }
++#endif
+ 
+ static int sunxi_musb_set_mode(struct musb *musb, u8 mode)
+ {
+@@ -607,7 +613,13 @@
+ }
+ 
+ static const struct musb_platform_ops sunxi_musb_ops = {
++#ifdef CONFIG_USB_SUNXI_DMA
++	/* NO_SKB_RESERVE: word-aligned OUT buffers for the engine (an unaligned request falls back to PIO) */
++	.quirks		= MUSB_INDEXED_EP | MUSB_DMA_INVENTRA | MUSB_DMA_SUNXI |
++			  MUSB_G_NO_SKB_RESERVE,
++#else
+ 	.quirks		= MUSB_INDEXED_EP,
++#endif
+ 	.init		= sunxi_musb_init,
+ 	.exit		= sunxi_musb_exit,
+ 	.enable		= sunxi_musb_enable,
+--- /dev/null
++++ b/drivers/usb/musb/sunxi_dma.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Allwinner USB controller DMA ("inner DMA") for the musb-sunxi glue.
++ * c2air kernel work, 2026; GPL-2.0 like the rest of drivers/usb/musb.
++ */
++#ifndef __MUSB_SUNXI_DMA_H__
++#define __MUSB_SUNXI_DMA_H__
++
++struct musb;
++struct dma_controller;
++
++#ifdef CONFIG_USB_SUNXI_DMA
++struct dma_controller *sunxi_musb_dma_controller_create(struct musb *musb,
++							void __iomem *base);
++void sunxi_musb_dma_controller_destroy(struct dma_controller *c);
++/* called by the glue interrupt handler with musb->lock held, after int_tx/int_rx are read */
++void sunxi_musb_dma_irq(struct musb *musb);
++bool sunxi_musb_dma_rx_enabled(void);
++#else
++static inline void sunxi_musb_dma_irq(struct musb *musb) {}
++static inline bool sunxi_musb_dma_rx_enabled(void) { return false; }
++#endif
++
++#endif
+--- /dev/null
++++ b/drivers/usb/musb/sunxi_dma.c
+@@ -0,0 +1,470 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Allwinner USB controller DMA ("inner DMA") for the musb-sunxi glue.
++ * Written for the Allwinner V821 (Carlinkit C2Air); c2air kernel work, 2026.
++ * GPL-2.0 like the rest of drivers/usb/musb.
++ *
++ * The controller carries its own DMA engine (the vendor UDC calls it "UDC Inner DMA").
++ * It is neither Mentor's HSDMA (no block at 0x200) nor a request line into the SoC DMAC.
++ * Register model, decoded from the stock kernel's UDC (c2air docs/hardware.md 8a); offsets
++ * from the controller base (the DT maps 0x400 bytes for the glue, so this block is mapped
++ * here on its own):
++ *
++ *   0x500 INTE        16 bit, bit n enables the completion interrupt of channel n
++ *                     (it comes on the controller's own IRQ line)
++ *   0x504 INTS        bit n = channel n done; write 1 to clear
++ *   0x540 + 16n CFN   [31] start, [26:16] packet size, [4] 1 = OUT endpoint
++ *                     (FIFO -> memory), [3:0] endpoint number; the stock code
++ *                     rewrites only those fields
++ *   0x544 + 16n ADDR  memory byte address
++ *   0x548 + 16n BC    byte count (the stock code reads it back 16 bit wide)
++ *   0x54c + 16n RES   bytes still to move
++ *
++ * The engine moves whole packets on the endpoint's DMA request (MUSB DMA request mode 1 with
++ * AutoSet / AutoClear) and interrupts when BC bytes are done. It is driven like Mentor's
++ * engine (MUSB_DMA_INVENTRA) with two differences the stock UDC also has: only whole packets
++ * are handed to it (a short tail goes by PIO), and a short OUT packet raises no DMA request:
++ * the endpoint interrupt fires instead, so the glue IRQ path finishes such a transfer in
++ * sunxi_musb_dma_irq(): stop the channel, count BC - RES, read the short packet out of the
++ * FIFO by PIO, complete the request.
++ *
++ * Runtime knobs (/sys/module/musb_hdrc/parameters/): sunxi_dma_tx, sunxi_dma_rx (bool,
++ * take effect on the next transfer) and read-only counters sunxi_dma_*.
++ */
++
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/dma-mapping.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++
++#include "musb_core.h"
++#include "musb_dma.h"
++#include "musb_gadget.h"
++#include "sunxi_dma.h"
++
++#define SUNXI_DMA_BLOCK		0x500	/* from the controller base */
++#define SUNXI_DMA_BLOCK_LEN	0x100
++#define SUNXI_DMA_INTE		0x00
++#define SUNXI_DMA_INTS		0x04
++#define SUNXI_DMA_CHAN(n)	(0x40 + 16 * (n))
++#define SUNXI_DMA_CFN		0x0
++#define SUNXI_DMA_ADDR		0x4
++#define SUNXI_DMA_BC		0x8
++#define SUNXI_DMA_RES		0xc
++
++#define SUNXI_DMA_CFN_START	BIT(31)
++#define SUNXI_DMA_CFN_PKT(sz)	(((u32)(sz) & 0x7ff) << 16)
++#define SUNXI_DMA_CFN_OUT	BIT(4)
++#define SUNXI_DMA_CFN_EP(n)	((n) & 0xf)
++#define SUNXI_DMA_CFN_FIELDS	((0x7ff << 16) | 0x1f)
++
++#define SUNXI_DMA_CHANNELS	4
++#define SUNXI_DMA_MAX_LEN	0xfe00		/* BC read back 16 bit wide by the vendor */
++#define SUNXI_DMA_RX_WAIT	100		/* x 2 us: a short OUT packet behind a draining one */
++
++/*
++ * Both directions off at boot (the image behaves like one without this controller until a knob
++ * is set). Enable IN (device to host) first: the engine only reads memory there, so a wrong
++ * addressing model shows up as bad data on the host, not as corrupted RAM; OUT (the engine
++ * writes memory) only after IN proved the model.
++ */
++static bool tx_dma;
++static bool rx_dma;
++module_param_named(sunxi_dma_tx, tx_dma, bool, 0644);
++MODULE_PARM_DESC(sunxi_dma_tx, "IN (device to host) transfers through the controller DMA");
++module_param_named(sunxi_dma_rx, rx_dma, bool, 0644);
++MODULE_PARM_DESC(sunxi_dma_rx, "OUT (host to device) transfers through the controller DMA, request mode 1");
++
++static unsigned int stat_tx_done, stat_rx_done, stat_rx_short, stat_rx_zlp, stat_rx_wait,
++		    stat_rx_giveup, stat_pio, stat_unaligned, stat_spurious, stat_abort;
++module_param_named(sunxi_dma_tx_done, stat_tx_done, uint, 0444);
++module_param_named(sunxi_dma_rx_done, stat_rx_done, uint, 0444);
++module_param_named(sunxi_dma_rx_short, stat_rx_short, uint, 0444);
++module_param_named(sunxi_dma_rx_zlp, stat_rx_zlp, uint, 0444);
++module_param_named(sunxi_dma_rx_wait, stat_rx_wait, uint, 0444);
++module_param_named(sunxi_dma_rx_giveup, stat_rx_giveup, uint, 0444);
++module_param_named(sunxi_dma_pio, stat_pio, uint, 0444);
++module_param_named(sunxi_dma_unaligned, stat_unaligned, uint, 0444);
++module_param_named(sunxi_dma_spurious, stat_spurious, uint, 0444);
++module_param_named(sunxi_dma_abort, stat_abort, uint, 0444);
++
++struct sunxi_dma_controller;
++
++struct sunxi_dma_channel {
++	struct dma_channel		channel;
++	struct sunxi_dma_controller	*controller;
++	u32				start_addr;
++	u32				len;
++	u16				packet_sz;
++	u8				idx;
++	u8				epnum;
++	u8				transmit;
++};
++
++struct sunxi_dma_controller {
++	struct dma_controller		controller;
++	struct sunxi_dma_channel	channel[SUNXI_DMA_CHANNELS];
++	struct musb			*musb;
++	void __iomem			*base;		/* the 0x500 block */
++	u8				used;
++};
++
++#define to_sunxi_dma(c)	container_of((c), struct sunxi_dma_controller, controller)
++
++bool sunxi_musb_dma_rx_enabled(void)
++{
++	return rx_dma;
++}
++EXPORT_SYMBOL_GPL(sunxi_musb_dma_rx_enabled);
++
++static inline u32 chan_readl(struct sunxi_dma_controller *c, u8 idx, u32 reg)
++{
++	return readl(c->base + SUNXI_DMA_CHAN(idx) + reg);
++}
++
++static inline void chan_writel(struct sunxi_dma_controller *c, u8 idx, u32 reg, u32 val)
++{
++	writel(val, c->base + SUNXI_DMA_CHAN(idx) + reg);
++}
++
++static inline void inte_set(struct sunxi_dma_controller *c, u8 idx, bool on)
++{
++	u16 v = readw(c->base + SUNXI_DMA_INTE);
++
++	writew(on ? (v | BIT(idx)) : (v & ~BIT(idx)), c->base + SUNXI_DMA_INTE);
++}
++
++/* stop a channel; returns the bytes it moved */
++static u32 sunxi_dma_stop(struct sunxi_dma_controller *c, struct sunxi_dma_channel *ch)
++{
++	u32 cfn = chan_readl(c, ch->idx, SUNXI_DMA_CFN);
++	u32 res;
++
++	chan_writel(c, ch->idx, SUNXI_DMA_CFN, cfn & ~SUNXI_DMA_CFN_START);
++	inte_set(c, ch->idx, false);
++	writel(BIT(ch->idx), c->base + SUNXI_DMA_INTS);
++	res = chan_readl(c, ch->idx, SUNXI_DMA_RES);
++	ch->channel.status = MUSB_DMA_STATUS_FREE;
++	return res <= ch->len ? ch->len - res : ch->len;
++}
++
++/*
++ * Decides whether musb maps a request for DMA at all. With the direction's knob off nothing is
++ * mapped and the gadget code runs its plain PIO paths (no transient DMAENAB writes, no cache
++ * maintenance), i.e. the behaviour of an image without this controller.
++ */
++static int sunxi_dma_is_compatible(struct dma_channel *channel, u16 maxpacket, void *buf,
++				   u32 length)
++{
++	struct sunxi_dma_channel *ch = channel->private_data;
++
++	if (ch->transmit ? !tx_dma : !rx_dma)
++		return false;
++	if (!maxpacket || length < maxpacket)
++		return false;		/* one packet or less: PIO anyway */
++	if ((uintptr_t)buf & 3) {
++		stat_unaligned++;
++		return false;
++	}
++	return true;
++}
++
++static struct dma_channel *sunxi_dma_channel_allocate(struct dma_controller *dc,
++						      struct musb_hw_ep *hw_ep, u8 transmit)
++{
++	struct sunxi_dma_controller *c = to_sunxi_dma(dc);
++	struct sunxi_dma_channel *ch;
++	u8 bit;
++
++	for (bit = 0; bit < SUNXI_DMA_CHANNELS; bit++) {
++		if (c->used & BIT(bit))
++			continue;
++		c->used |= BIT(bit);
++		ch = &c->channel[bit];
++		ch->controller = c;
++		ch->idx = bit;
++		ch->epnum = hw_ep->epnum;
++		ch->transmit = transmit;
++		ch->channel.private_data = ch;
++		ch->channel.status = MUSB_DMA_STATUS_FREE;
++		ch->channel.max_len = SUNXI_DMA_MAX_LEN;
++		ch->channel.desired_mode = 1;
++		ch->channel.actual_len = 0;
++		return &ch->channel;
++	}
++	return NULL;		/* the endpoint stays on PIO */
++}
++
++static void sunxi_dma_channel_release(struct dma_channel *channel)
++{
++	struct sunxi_dma_channel *ch = channel->private_data;
++
++	channel->actual_len = 0;
++	ch->start_addr = 0;
++	ch->len = 0;
++	ch->controller->used &= ~BIT(ch->idx);
++	channel->status = MUSB_DMA_STATUS_UNKNOWN;
++}
++
++static int sunxi_dma_channel_program(struct dma_channel *channel, u16 packet_sz, u8 mode,
++				     dma_addr_t dma_addr, u32 len)
++{
++	struct sunxi_dma_channel *ch = channel->private_data;
++	struct sunxi_dma_controller *c = ch->controller;
++	u32 cfn;
++
++	if (channel->status != MUSB_DMA_STATUS_FREE)
++		return false;
++	if (ch->transmit ? !tx_dma : !rx_dma)
++		return false;
++	/* one packet per interrupt gains nothing over PIO: whole-packet mode 1 only */
++	if (!mode || !packet_sz || packet_sz > 0x7ff || len < packet_sz) {
++		stat_pio++;
++		return false;
++	}
++	if (dma_addr & 3) {
++		stat_unaligned++;
++		return false;
++	}
++	len -= len % packet_sz;		/* whole packets; the tail goes by PIO (as the stock UDC does) */
++	if (!len || len > SUNXI_DMA_MAX_LEN)
++		return false;
++
++	channel->actual_len = 0;
++	ch->start_addr = lower_32_bits(dma_addr);
++	ch->len = len;
++	ch->packet_sz = packet_sz;
++	channel->status = MUSB_DMA_STATUS_BUSY;
++
++	cfn = chan_readl(c, ch->idx, SUNXI_DMA_CFN) & ~(SUNXI_DMA_CFN_START | SUNXI_DMA_CFN_FIELDS);
++	cfn |= SUNXI_DMA_CFN_PKT(packet_sz) | SUNXI_DMA_CFN_EP(ch->epnum) |
++	       (ch->transmit ? 0 : SUNXI_DMA_CFN_OUT);
++	chan_writel(c, ch->idx, SUNXI_DMA_CFN, cfn);
++	chan_writel(c, ch->idx, SUNXI_DMA_ADDR, ch->start_addr);
++	chan_writel(c, ch->idx, SUNXI_DMA_BC, len);
++	writel(BIT(ch->idx), c->base + SUNXI_DMA_INTS);
++	inte_set(c, ch->idx, true);
++	chan_writel(c, ch->idx, SUNXI_DMA_CFN, cfn | SUNXI_DMA_CFN_START);
++	return true;
++}
++
++static int sunxi_dma_channel_abort(struct dma_channel *channel)
++{
++	struct sunxi_dma_channel *ch = channel->private_data;
++	struct sunxi_dma_controller *c = ch->controller;
++	struct musb *musb = c->musb;
++	void __iomem *mbase = musb->mregs;
++	int offset;
++	u16 csr;
++
++	if (channel->status != MUSB_DMA_STATUS_BUSY)
++		return 0;
++	stat_abort++;
++	musb_ep_select(mbase, ch->epnum);
++	if (ch->transmit) {
++		offset = musb->io.ep_offset(ch->epnum, MUSB_TXCSR);
++		/* the programming guide: clear DMAENAB before DMAMODE */
++		csr = musb_readw(mbase, offset);
++		csr &= ~(MUSB_TXCSR_AUTOSET | MUSB_TXCSR_DMAENAB);
++		musb_writew(mbase, offset, csr);
++		csr &= ~MUSB_TXCSR_DMAMODE;
++		musb_writew(mbase, offset, csr);
++	} else {
++		offset = musb->io.ep_offset(ch->epnum, MUSB_RXCSR);
++		csr = musb_readw(mbase, offset);
++		csr &= ~(MUSB_RXCSR_AUTOCLEAR | MUSB_RXCSR_DMAENAB | MUSB_RXCSR_DMAMODE);
++		musb_writew(mbase, offset, csr);
++	}
++	sunxi_dma_stop(c, ch);
++	chan_writel(c, ch->idx, SUNXI_DMA_ADDR, 0);
++	chan_writel(c, ch->idx, SUNXI_DMA_BC, 0);
++	return 0;
++}
++
++/*
++ * A short (or zero-length) OUT packet in request mode 1: no DMA request, the endpoint
++ * interrupt fired. With the double-buffered FIFO the packet may sit behind a full one the
++ * engine is still draining, so wait for the head of the FIFO to be the short packet and the
++ * engine to be idle between packets (the stock UDC polls the same way, 50 x 5 us).
++ * Returns true when the transfer was completed here (musb_g_rx ran through
++ * musb_dma_completion), false when musb_interrupt should see the endpoint as usual.
++ */
++static bool sunxi_dma_rx_short(struct musb *musb, struct sunxi_dma_controller *c,
++			       struct sunxi_dma_channel *ch)
++{
++	u8 epnum = ch->epnum;
++	struct musb_hw_ep *hw_ep = musb->endpoints + epnum;
++	struct musb_ep *musb_ep = &hw_ep->ep_out;
++	void __iomem *epio = hw_ep->regs;
++	struct musb_request *req;
++	struct usb_request *request;
++	u32 moved = 0, res;
++	u16 csr, count = 0;
++	int i;
++
++	musb_ep_select(musb->mregs, epnum);
++	for (i = 0; i < SUNXI_DMA_RX_WAIT; i++) {
++		csr = musb_readw(epio, MUSB_RXCSR);
++		if (!(csr & MUSB_RXCSR_RXPKTRDY))
++			return false;	/* nothing at the head: the engine took a full packet */
++		count = musb_readw(epio, MUSB_RXCOUNT);
++		res = chan_readl(c, ch->idx, SUNXI_DMA_RES);
++		moved = ch->len - res;
++		if (count < ch->packet_sz && !(moved % ch->packet_sz)) {
++			/* a draining packet changes RXCOUNT (and RES, if it counts bytes): require both still */
++			udelay(1);
++			if (musb_readw(epio, MUSB_RXCOUNT) == count &&
++			    chan_readl(c, ch->idx, SUNXI_DMA_RES) == res)
++				break;
++		}
++		udelay(2);
++		stat_rx_wait++;
++	}
++	if (i == SUNXI_DMA_RX_WAIT) {
++		stat_rx_giveup++;
++		dev_warn_ratelimited(musb->controller,
++				     "ep%d rx dma: %u at the head, %u of %u moved, engine not idle\n",
++				     epnum, count, moved, ch->len);
++		return false;
++	}
++	if (count == 0) {
++		/* a ZLP, or AutoClear about to retire a drained packet: look again */
++		udelay(1);
++		csr = musb_readw(epio, MUSB_RXCSR);
++		if (!(csr & MUSB_RXCSR_RXPKTRDY))
++			return false;
++		count = musb_readw(epio, MUSB_RXCOUNT);
++		if (count >= ch->packet_sz)
++			return false;
++		moved = ch->len - chan_readl(c, ch->idx, SUNXI_DMA_RES);
++	}
++
++	moved = sunxi_dma_stop(c, ch);
++	req = next_request(musb_ep);
++	if (!req) {
++		dev_warn_ratelimited(musb->controller, "ep%d rx dma: short packet, no request\n", epnum);
++		ch->channel.actual_len = moved;
++		return false;
++	}
++	request = &req->request;
++	if (count) {
++		u32 off = request->actual + moved;
++		dma_addr_t dma = request->dma + off;
++
++		if (off + count > request->length)
++			count = request->length - off;	/* REVISIT: overflow, as the PIO path */
++		/*
++		 * The buffer is mapped FROM_DEVICE. Drop stale lines over the tail first so the
++		 * CPU write does not merge old bytes with the engine's, then write the tail back
++		 * so the unmap's invalidate cannot discard it.
++		 */
++		dma_sync_single_for_cpu(musb->controller, dma, count, DMA_FROM_DEVICE);
++		musb_read_fifo(hw_ep, count, (u8 *)request->buf + off);
++		dma_sync_single_for_device(musb->controller, dma, count, DMA_TO_DEVICE);
++		stat_rx_short++;
++	} else {
++		/* AutoClear does not retire a zero-length packet */
++		csr |= MUSB_RXCSR_P_WZC_BITS;
++		csr &= ~MUSB_RXCSR_RXPKTRDY;
++		musb_writew(epio, MUSB_RXCSR, csr);
++		stat_rx_zlp++;
++	}
++	ch->channel.actual_len = moved + count;
++	musb_dma_completion(musb, epnum, 0);
++	return true;
++}
++
++void sunxi_musb_dma_irq(struct musb *musb)
++{
++	struct sunxi_dma_controller *c;
++	struct sunxi_dma_channel *ch;
++	u32 ints;
++	u8 i;
++
++	if (!musb->dma_controller)
++		return;
++	c = to_sunxi_dma(musb->dma_controller);
++
++	ints = readw(c->base + SUNXI_DMA_INTS);
++	if (ints) {
++		writel(ints, c->base + SUNXI_DMA_INTS);
++		for (i = 0; i < SUNXI_DMA_CHANNELS; i++) {
++			if (!(ints & BIT(i)))
++				continue;
++			ch = &c->channel[i];
++			if (ch->channel.status != MUSB_DMA_STATUS_BUSY) {
++				stat_spurious++;
++				continue;
++			}
++			ch->channel.actual_len = sunxi_dma_stop(c, ch);
++			if (ch->transmit)
++				stat_tx_done++;
++			else
++				stat_rx_done++;
++			musb_dma_completion(musb, ch->epnum, ch->transmit);
++		}
++	}
++
++	if (!musb->int_rx)
++		return;
++	for (i = 0; i < SUNXI_DMA_CHANNELS; i++) {
++		ch = &c->channel[i];
++		if (ch->channel.status != MUSB_DMA_STATUS_BUSY || ch->transmit)
++			continue;
++		if (!(musb->int_rx & BIT(ch->epnum)))
++			continue;
++		if (sunxi_dma_rx_short(musb, c, ch))
++			musb->int_rx &= ~BIT(ch->epnum);
++	}
++}
++EXPORT_SYMBOL_GPL(sunxi_musb_dma_irq);
++
++void sunxi_musb_dma_controller_destroy(struct dma_controller *dc)
++{
++	struct sunxi_dma_controller *c = to_sunxi_dma(dc);
++	u8 i;
++
++	for (i = 0; i < SUNXI_DMA_CHANNELS; i++)
++		if (c->used & BIT(i))
++			sunxi_dma_channel_release(&c->channel[i].channel);
++	writew(0, c->base + SUNXI_DMA_INTE);
++	writel(0xffff, c->base + SUNXI_DMA_INTS);
++	kfree(c);
++}
++EXPORT_SYMBOL_GPL(sunxi_musb_dma_controller_destroy);
++
++struct dma_controller *sunxi_musb_dma_controller_create(struct musb *musb, void __iomem *base)
++{
++	struct device *dev = musb->controller;
++	struct platform_device *pdev = to_platform_device(dev);
++	struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	struct sunxi_dma_controller *c;
++
++	if (!res)
++		return NULL;
++	c = kzalloc(sizeof(*c), GFP_KERNEL);
++	if (!c)
++		return NULL;
++	c->base = devm_ioremap(dev, res->start + SUNXI_DMA_BLOCK, SUNXI_DMA_BLOCK_LEN);
++	if (!c->base) {
++		kfree(c);
++		return NULL;
++	}
++	c->musb = musb;
++	c->controller.channel_alloc = sunxi_dma_channel_allocate;
++	c->controller.channel_release = sunxi_dma_channel_release;
++	c->controller.channel_program = sunxi_dma_channel_program;
++	c->controller.channel_abort = sunxi_dma_channel_abort;
++	c->controller.is_compatible = sunxi_dma_is_compatible;
++
++	writew(0, c->base + SUNXI_DMA_INTE);
++	writel(0xffff, c->base + SUNXI_DMA_INTS);
++	dev_info(dev, "sunxi controller DMA at %pa (+0x%x), %d channels, tx %d rx %d, dma_mask %llx\n",
++		 &res->start, SUNXI_DMA_BLOCK, SUNXI_DMA_CHANNELS, tx_dma, rx_dma,
++		 dev->dma_mask ? (unsigned long long)*dev->dma_mask : 0ULL);
++	return &c->controller;
++}
++EXPORT_SYMBOL_GPL(sunxi_musb_dma_controller_create);

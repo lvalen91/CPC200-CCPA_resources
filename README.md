@@ -43,21 +43,24 @@ Full spec: [`hardware/cpc200-ccpa_spec.md`](hardware/cpc200-ccpa_spec.md).
 
 The list above is one RTL8822CS unit. The CCPA is a family: NXP i.MX SoC (ARMv7) with differing radios
 (RTL8822BS/CS, RTL8733BS, BCM4354/4335/4358, SD8987, IW416; `ocbm/README.md`) and a unit-dependent
-flash part. The connected bench unit is an NXP IW416 (SDIO `02df:9159`). The SoC label (i.MX6UL vs
-i.MX6ULL) is pending a DIGPROG read; this repo uses both (UNVERIFIED which).
+flash part. The connected bench unit is an NXP IW416 (SDIO `02df:9159`). SoC label: the running unit reports
+soc0 `soc_id` i.MX6ULZ (revision 1.1), kernel message i.MX6UL and cpuinfo "Freescale i.MX6 Ultralite"
+(`custom/kernel_rootfs/baseline/README.md` §7.6); no DIGPROG read was made, so this repo keeps both i.MX6UL and i.MX6ULL.
 
 ### Recovery and auth
 
-Repository state, 2026-10-28: this repository has uncommitted documentation and licence edits and a local-only history rewrite (`mtd2_dump1.bin` dropped; `mtd2_dump2.bin`, identical content, remains in commits `8836cca` to `9746e9f`; pre-rewrite bundle `/tmp/resources-pre-strip-20261028.bundle`). The `unit_info.txt` decision is pending. Nothing has been pushed.
+Repository history (2026-10-28): a history rewrite dropped `mtd2_dump1.bin` (`mtd2_dump2.bin`, identical content, remains in commits `8836cca` to `9746e9f`). The rewritten history is on origin. `unit_info.txt` stays tracked (owner decision, 2026-12-22).
 
 - **CCPA:** no FEL, no U-Boot console, and no recovery except (a) a kernel-initramfs recovery boot
   such as LIVI's or this repo's baseline (`custom/kernel_rootfs/`) or (b) an SPI programmer. A firmware
   brick is otherwise permanent. MFi 2.0C coprocessor: DeviceVersion 0x03, 945 B certificate, 128 B RSA
   signature.
 - **C2Air (Allwinner V821):** FEL by a physical power-on button; MFi 3.x coprocessor (DeviceVersion
-  0x07, 608 B certificate, 64 B ECDSA signature; owner-supplied, not yet backed by a doc in this repo).
-  The owner has one unit; OCBM has not been tested on the new baseline.
-- OCBM does not assume an MFi chip version. End-to-end tests with a physical 3.x coprocessor are still open.
+  0x07, 608 B certificate, 64 B ECDSA signature; owner-supplied, recorded in
+  `documentation/01_Firmware_Architecture/c2air_v821_platform.md`). The owner has one unit. It runs the complete
+  OCBM set on the mainline baseline (Linux 7.2.15) since 2026-12-01.
+- OCBM does not assume an MFi chip version. With the 3.x coprocessor, wireless CarPlay and wireless Android Auto
+  tested positive on the C2Air on 2026-12-01 (OCBM project, `docs/boards/05_C2AIR_BASELINE.md`).
 - Install flow from vendor firmware (corrected 2026-11-28; `custom/kernel_rootfs/baseline/README.md` §5): the kernel
   image is staged on the host with `stage_kernel.py`, the kernel partition is written by hand from a root shell,
   U-Boot converts the staged head at the next boot, and the new kernel's recovery installs the rootfs with

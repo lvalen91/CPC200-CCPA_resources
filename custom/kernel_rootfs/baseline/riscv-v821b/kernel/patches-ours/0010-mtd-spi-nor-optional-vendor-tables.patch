@@ -1,0 +1,90 @@
+From: C2Air build <c2air@build>
+Subject: [PATCH] mtd: spi-nor: make the per-manufacturer flash tables optional
+
+A flash whose JEDEC ID is in no manufacturer table is set up from its SFDP
+alone (spi_nor_generic_flash). On a system where every flash is such a part
+the fourteen vendor tables and their fixups are never consulted; they cost
+about 22 KiB of text on rv32 -Os. MTD_SPI_NOR_VENDOR_TABLES (default y,
+EXPERT-visible) lets such a build leave them out; the generic path, swp, otp
+and sfdp are unchanged.
+
+C2Air: the XTX XT25F128F (JEDEC 0b 40 18, docs/hardware.md 2) appears in no
+table of 7.2.10 (there is no xtx.c), so the board already runs the generic
+path; config/c2air.cfg sets this to n.
+---
+diff --git a/drivers/mtd/spi-nor/Kconfig b/drivers/mtd/spi-nor/Kconfig
+--- a/drivers/mtd/spi-nor/Kconfig
++++ b/drivers/mtd/spi-nor/Kconfig
+@@ -9,6 +9,17 @@
+ 
+ if MTD_SPI_NOR
+ 
++config MTD_SPI_NOR_VENDOR_TABLES
++	bool "Per-manufacturer flash tables" if EXPERT
++	default y
++	help
++	  The per-manufacturer flash_info tables carry the flags and fixups of
++	  parts whose SFDP is missing or wrong. A flash whose JEDEC ID is in no
++	  table is set up from its SFDP alone ("spi-nor-generic"). Say N only
++	  when every flash in the system is such a part and size matters.
++
++	  If unsure, say Y.
++
+ config MTD_SPI_NOR_USE_4K_SECTORS
+ 	bool "Use small 4096 B erase sectors"
+ 	default y
+diff --git a/drivers/mtd/spi-nor/Makefile b/drivers/mtd/spi-nor/Makefile
+--- a/drivers/mtd/spi-nor/Makefile
++++ b/drivers/mtd/spi-nor/Makefile
+@@ -1,19 +1,19 @@
+ # SPDX-License-Identifier: GPL-2.0
+ 
+ spi-nor-objs			:= core.o sfdp.o swp.o otp.o sysfs.o
+-spi-nor-objs			+= atmel.o
+-spi-nor-objs			+= eon.o
+-spi-nor-objs			+= esmt.o
+-spi-nor-objs			+= everspin.o
+-spi-nor-objs			+= gigadevice.o
+-spi-nor-objs			+= intel.o
+-spi-nor-objs			+= issi.o
+-spi-nor-objs			+= macronix.o
+-spi-nor-objs			+= micron-st.o
+-spi-nor-objs			+= spansion.o
+-spi-nor-objs			+= sst.o
+-spi-nor-objs			+= winbond.o
+-spi-nor-objs			+= xmc.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += atmel.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += eon.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += esmt.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += everspin.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += gigadevice.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += intel.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += issi.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += macronix.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += micron-st.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += spansion.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += sst.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += winbond.o
++spi-nor-$(CONFIG_MTD_SPI_NOR_VENDOR_TABLES) += xmc.o
+ spi-nor-$(CONFIG_DEBUG_FS)	+= debugfs.o
+ obj-$(CONFIG_MTD_SPI_NOR)	+= spi-nor.o
+ 
+diff --git a/drivers/mtd/spi-nor/core.c b/drivers/mtd/spi-nor/core.c
+--- a/drivers/mtd/spi-nor/core.c
++++ b/drivers/mtd/spi-nor/core.c
+@@ -2005,6 +2005,7 @@
+ }
+ 
+ static const struct spi_nor_manufacturer *manufacturers[] = {
++#if IS_ENABLED(CONFIG_MTD_SPI_NOR_VENDOR_TABLES)
+ 	&spi_nor_atmel,
+ 	&spi_nor_eon,
+ 	&spi_nor_esmt,
+@@ -2019,6 +2020,7 @@
+ 	&spi_nor_sst,
+ 	&spi_nor_winbond,
+ 	&spi_nor_xmc,
++#endif
+ };
+ 
+ static const struct flash_info spi_nor_generic_flash = {

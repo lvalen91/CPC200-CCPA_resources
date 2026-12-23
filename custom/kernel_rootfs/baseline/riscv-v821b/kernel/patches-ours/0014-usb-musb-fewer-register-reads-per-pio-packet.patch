@@ -1,0 +1,203 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] usb: musb: fewer register reads per PIO packet
+
+The peripheral PIO path takes one interrupt per 512-byte packet (C2Air: 8.8k/s board->host,
+15k/s host->board, the handler alone 24 / 40 us per interrupt on a 960 MHz rv32 core, i.e.
+the time goes to bus round trips, not instructions). Per interrupt the core and gadget code
+read the same registers more than once and read two just for a trace line that is off:
+
+  - musb_interrupt() reads DEVCTL on every interrupt although only musb_stage0_irq() (USB
+    interrupts: reset, suspend, resume ...) consumes it: read it only when int_usb is set.
+  - txstate() reads TXCSR again right after musb_g_tx() read it; pass the value down when
+    nothing was written in between (the common case: no stall, no underrun, no DMA, no
+    request completion), -1 otherwise so txstate() reads it as before.
+  - rxstate() reads RXCSR again right after musb_g_rx() read it; pass it down, and re-read
+    in musb_g_rx() after every write to RXCSR or after a giveback dropped the lock, so the
+    value handed over is always the register's.
+  - the trailing musb_dbg() of txstate() is a real function call whose arguments read
+    TXCSR and TXMAXP on every packet even with the musb:musb_log event off: evaluate them
+    only when the event is enabled.
+
+Per board->host packet 4 of the 11 fenced register accesses go away (DEVCTL, the second
+TXCSR, the two debug reads), per host->board packet 2 of 10 (DEVCTL, the second RXCSR). The
+128 FIFO stores or loads per packet, the interrupt status reads and the index/CSR writes
+stay; the FIFO transfer is the dominant term and needs the controller's DMA, which this
+glue does not have. Gain is an estimate until measured on the device (trace-usb us/KB).
+---
+--- a/drivers/usb/musb/musb_core.c
++++ b/drivers/usb/musb/musb_core.c
+@@ -1729,7 +1729,11 @@
+ 	if (!musb->int_usb && !musb->int_tx && !musb->int_rx)
+ 		return IRQ_NONE;
+ 
+-	devctl = musb_readb(musb->mregs, MUSB_DEVCTL);
++	/*
++	 * DEVCTL only feeds musb_stage0_irq(): on a pure endpoint interrupt (the steady state of
++	 * a bulk transfer, one interrupt per packet in PIO) the read is a wasted bus round trip.
++	 */
++	devctl = musb->int_usb ? musb_readb(musb->mregs, MUSB_DEVCTL) : 0;
+ 
+ 	trace_musb_isr(musb);
+ 
+--- a/drivers/usb/musb/musb_gadget.c
++++ b/drivers/usb/musb/musb_gadget.c
+@@ -221,7 +221,10 @@
+  *
+  * Context: controller locked, IRQs blocked, endpoint selected
+  */
+-static void txstate(struct musb *musb, struct musb_request *req)
++/*
++ * @csr_in: the TXCSR value the caller just read with nothing written since, or -1 to read it here.
++ */
++static void txstate(struct musb *musb, struct musb_request *req, int csr_in)
+ {
+ 	u8			epnum = req->epnum;
+ 	struct musb_ep		*musb_ep;
+@@ -245,8 +248,8 @@
+ 		return;
+ 	}
+ 
+-	/* read TXCSR before */
+-	csr = musb_readw(epio, MUSB_TXCSR);
++	/* read TXCSR before, unless the caller's value is still current */
++	csr = csr_in >= 0 ? (u16)csr_in : musb_readw(epio, MUSB_TXCSR);
+ 
+ 	request = &req->request;
+ 	fifo_count = min(max_ep_writesize(musb, musb_ep),
+@@ -391,13 +394,17 @@
+ 		musb_writew(epio, MUSB_TXCSR, csr);
+ 	}
+ 
+-	/* host may already have the data when this message shows... */
+-	musb_dbg(musb, "%s TX/IN %s len %d/%d, txcsr %04x, fifo %d/%d",
+-			musb_ep->end_point.name, use_dma ? "dma" : "pio",
+-			request->actual, request->length,
+-			musb_readw(epio, MUSB_TXCSR),
+-			fifo_count,
+-			musb_readw(epio, MUSB_TXMAXP));
++	/*
++	 * host may already have the data when this message shows... musb_dbg() is a real function,
++	 * so its two register reads were paid on every packet even with musb:musb_log off.
++	 */
++	if (trace_musb_log_enabled())
++		musb_dbg(musb, "%s TX/IN %s len %d/%d, txcsr %04x, fifo %d/%d",
++				musb_ep->end_point.name, use_dma ? "dma" : "pio",
++				request->actual, request->length,
++				musb_readw(epio, MUSB_TXCSR),
++				fifo_count,
++				musb_readw(epio, MUSB_TXMAXP));
+ }
+ 
+ /*
+@@ -407,6 +414,7 @@
+ void musb_g_tx(struct musb *musb, u8 epnum)
+ {
+ 	u16			csr;
++	bool			csr_current;
+ 	struct musb_request	*req;
+ 	struct usb_request	*request;
+ 	u8 __iomem		*mbase = musb->mregs;
+@@ -419,6 +427,7 @@
+ 	request = &req->request;
+ 
+ 	csr = musb_readw(epio, MUSB_TXCSR);
++	csr_current = true;
+ 	musb_dbg(musb, "<== %s, txcsr %04x", musb_ep->end_point.name, csr);
+ 
+ 	dma = is_dma_capable() ? musb_ep->dma : NULL;
+@@ -439,6 +448,7 @@
+ 		csr |=	 MUSB_TXCSR_P_WZC_BITS;
+ 		csr &= ~(MUSB_TXCSR_P_UNDERRUN | MUSB_TXCSR_TXPKTRDY);
+ 		musb_writew(epio, MUSB_TXCSR, csr);
++		csr_current = false;
+ 		dev_vdbg(musb->controller, "underrun on ep%d, req %p\n",
+ 				epnum, request);
+ 	}
+@@ -463,6 +473,7 @@
+ 			musb_writew(epio, MUSB_TXCSR, csr);
+ 			/* Ensure writebuffer is empty. */
+ 			csr = musb_readw(epio, MUSB_TXCSR);
++			csr_current = true;
+ 			request->actual += musb_ep->dma->actual_len;
+ 			musb_dbg(musb, "TXCSR%d %04x, DMA off, len %zu, req %p",
+ 				epnum, csr, musb_ep->dma->actual_len, request);
+@@ -486,6 +497,7 @@
+ 			musb_writew(epio, MUSB_TXCSR, MUSB_TXCSR_MODE
+ 					| MUSB_TXCSR_TXPKTRDY);
+ 			request->zero = 0;
++			csr_current = false;
+ 		}
+ 
+ 		if (request->actual == request->length) {
+@@ -499,6 +511,7 @@
+ 			 * we are reading/modifying the right registers
+ 			 */
+ 			musb_ep_select(mbase, epnum);
++			csr_current = false;
+ 			req = musb_ep->desc ? next_request(musb_ep) : NULL;
+ 			if (!req) {
+ 				musb_dbg(musb, "%s idle now",
+@@ -507,16 +520,18 @@
+ 			}
+ 		}
+ 
+-		txstate(musb, req);
++		/* the common PIO case: nothing was written since the read above, no second read */
++		txstate(musb, req, csr_current ? csr : -1);
+ 	}
+ }
+ 
+ /* ------------------------------------------------------------ */
+ 
+ /*
+- * Context: controller locked, IRQs blocked, endpoint selected
++ * Context: controller locked, IRQs blocked, endpoint selected; @csr is RXCSR as the caller
++ * last read it with nothing written to it since (musb_g_rx() re-reads after every write).
+  */
+-static void rxstate(struct musb *musb, struct musb_request *req)
++static void rxstate(struct musb *musb, struct musb_request *req, u16 csr)
+ {
+ 	const u8		epnum = req->epnum;
+ 	struct usb_request	*request = &req->request;
+@@ -524,7 +539,6 @@
+ 	void __iomem		*epio = musb->endpoints[epnum].regs;
+ 	unsigned		len = 0;
+ 	u16			fifo_count;
+-	u16			csr = musb_readw(epio, MUSB_RXCSR);
+ 	struct musb_hw_ep	*hw_ep = &musb->endpoints[epnum];
+ 	u8			use_mode_1;
+ 
+@@ -830,6 +844,7 @@
+ 		/* csr |= MUSB_RXCSR_P_WZC_BITS; */
+ 		csr &= ~MUSB_RXCSR_P_OVERRUN;
+ 		musb_writew(epio, MUSB_RXCSR, csr);
++		csr = musb_readw(epio, MUSB_RXCSR);
+ 
+ 		musb_dbg(musb, "%s iso overrun on %p", musb_ep->name, request);
+ 		if (request->status == -EINPROGRESS)
+@@ -895,13 +910,14 @@
+ 		req = next_request(musb_ep);
+ 		if (!req)
+ 			return;
++		csr = musb_readw(epio, MUSB_RXCSR);
+ 	}
+ #if defined(CONFIG_USB_INVENTRA_DMA) || defined(CONFIG_USB_TUSB_OMAP_DMA) || \
+ 	defined(CONFIG_USB_UX500_DMA)
+ exit:
+ #endif
+-	/* Analyze request */
+-	rxstate(musb, req);
++	/* Analyze request (the common PIO case passes the one RXCSR read above, no second read) */
++	rxstate(musb, req, csr);
+ }
+ 
+ /* ------------------------------------------------------------ */
+@@ -1168,7 +1184,7 @@
+ 	trace_musb_req_start(req);
+ 	musb_ep_select(musb->mregs, req->epnum);
+ 	if (req->tx) {
+-		txstate(musb, req);
++		txstate(musb, req, -1);
+ 	} else {
+ 		csr = musb_readw(epio, MUSB_RXCSR);
+ 		csr |= MUSB_RXCSR_FLUSHFIFO | MUSB_RXCSR_P_WZC_BITS;

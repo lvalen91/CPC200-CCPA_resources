@@ -1,0 +1,36 @@
+#!/bin/sh
+# trace-boot [N] | trace-boot summarize FILE: the slowest N (default 20) initcalls of this boot and the per-level
+# totals, from the initcall_start/initcall_finish/initcall_level events in /sys/kernel/tracing/trace. Only the
+# optional-boottrace image records them (its forced cmdline carries trace_event=initcall:*; docs/kernel.md 6c);
+# on the default image the buffer is empty at boot and this says so. Names come from KALLSYMS (func=%pS).
+# The alternative without ftrace is `initcall_debug` on the cmdline (console lines, which themselves cost
+# about 7 ms each at 115200: the events are the non-intrusive way).
+T=${TRACEFS:-/sys/kernel/tracing}
+summarize() {
+    awk -v N="${2:-20}" '
+    /^#/ { next }
+    {
+        ev = ""; for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+:$/) { ts = substr($i, 1, length($i) - 1) + 0; ev = $(i + 1); sub(":$", "", ev); break }
+        if (ev == "initcall_level") { lv = $(i + 2); sub("level=", "", lv); if (!first) first = ts; last = ts }
+        else if (ev == "initcall_start") { f = $(i + 2); sub("func=", "", f); st[f] = ts; if (!first) first = ts; last = ts }
+        else if (ev == "initcall_finish") {
+            f = $(i + 2); sub("func=", "", f); r = $(i + 3); sub("ret=", "", r)
+            if (f in st) { d = ts - st[f]; n++; dur[n] = d; name[n] = f; ret[n] = r; level[n] = lv; lcnt[lv]++; lsum[lv] += d; delete st[f]; if (!first) first = ts; last = ts }
+        }
+    }
+    END {
+        if (!n) { print "trace-boot: no initcall events in the trace (not the optional-boottrace image, or the buffer was cleared: cat /proc/cmdline)"; exit 1 }
+        printf "== %d initcalls with start/finish pairs, %.1f ms from the first to the last event; %d slowest initcalls:\n", n, 1000 * (last - first), N
+        for (k = 1; k <= N && k <= n; k++) {
+            best = 0; for (j = 1; j <= n; j++) if (!done[j] && (best == 0 || dur[j] > dur[best])) best = j
+            done[best] = 1; printf "  %7.0f us  %s  ret=%s  level=%s\n", 1e6 * dur[best], name[best], ret[best], level[best]
+        }
+        for (l in lcnt) printf "level=%s: %d initcalls, %.0f us\n", l, lcnt[l], 1e6 * lsum[l]
+    }' "$1"
+}
+case "${1:-}" in
+    summarize) [ -f "$2" ] || { echo "trace-boot: no file $2"; exit 1; }; summarize "$2" "${3:-20}"; exit $? ;;
+esac
+grep -q " $T " /proc/mounts 2>/dev/null || mount -t tracefs tracefs "$T" 2>/dev/null
+[ -f "$T/trace" ] || { echo "trace-boot: no tracefs in this kernel (optional-notrace image? uname -v; docs/kernel.md 6c)"; exit 1; }
+summarize "$T/trace" "${1:-20}"

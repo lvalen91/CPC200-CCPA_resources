@@ -1,0 +1,113 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# radio-id [wifi|bt|all]: the C2Air's radio identities (Wi-Fi MAC, BT BD address), stable across reboots, for
+# `radio up` (aic_mac= of aic8800_fdrv, bt-attach -a). The initramfs radio-id (baseline/riscv-v821b/initramfs/
+# sbin/radio-id) for the rootfs: the same priority and derivation, so both give one unit the same addresses;
+# here the U-Boot env MTD is found by its name and the override file is in the persist archive.
+# Priority: (a) an explicit override: U-Boot env keys wifi_mac= / bt_mac= / mac= (read-only parse of the 'env'
+# MTD: crc32 + flags byte + NUL-separated key=value; empty on the stock unit) or the persist archive's
+# radio-id.conf (/run/persist, kept by `persist save`; keys wifi_mac=, bt_mac=); (b) a value derived from the
+# V821 SID (the 128-bit chip id at 0x43006200, read-only): sha256 of a per-purpose salt + the four words,
+# first six bytes, locally-administered bit set, multicast bit clear. The SID itself is never printed or
+# written anywhere; only the derived 48-bit values leave this script.
+# Output: KEY=VALUE lines (wifi=, wifi_src=, bt=, bt_src=, note=); `radio-id wifi` / `radio-id bt` print the
+# bare address. Exit 0; 3 when no identity could be derived (no SID, no override).
+# Test hooks: RADIO_ID_SID="w0 w1 w2 w3" (hex words), RADIO_ID_ENVDEV (an env image file), RADIO_ID_CONF.
+WHAT=${1:-all}
+case $WHAT in wifi|bt|all) ;; *) echo "usage: radio-id [wifi|bt|all]"; exit 1 ;; esac
+CONF=${RADIO_ID_CONF:-/run/persist/radio-id.conf}
+SID_BASE=0x43006200
+
+valid_mac() {   # unicast, non-zero, aa:bb:cc:dd:ee:ff
+    case "$1" in
+        [0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]) ;;
+        *) return 1 ;;
+    esac
+    [ "$1" != "00:00:00:00:00:00" ] || return 1
+    b0=$(printf '%s' "$1" | cut -c1-2)
+    [ $(( 0x$b0 & 1 )) -eq 0 ]
+}
+
+# The 'env' MTD by name (mtd numbering follows the partition table, never assumed).
+envdev() {
+    [ -n "${RADIO_ID_ENVDEV:-}" ] && { echo "$RADIO_ID_ENVDEV"; return 0; }
+    _n=$(sed -n 's/^mtd\([0-9][0-9]*\):.*"env"$/\1/p' /proc/mtd 2>/dev/null | head -n 1)
+    [ -n "$_n" ] && echo "/dev/mtd$_n"
+}
+
+# U-Boot env: 4 bytes crc32 (LE) + 1 flags byte + NUL-separated key=value, 64 KiB.
+env_get() {   # env_get KEY -> value or nothing
+    [ -n "$ENV_DATA" ] || return 1
+    printf '%s\n' "$ENV_DATA" | sed -n "s/^$1=//p" | sed -n 1p
+}
+ENV_DATA=; ENV_NOTE=
+d=$(envdev)
+if [ -z "$d" ]; then
+    ENV_NOTE="env not read (no 'env' MTD)"
+elif ! command -v crc32 > /dev/null 2>&1; then
+    ENV_NOTE="env not read (no crc32 applet)"
+elif [ -r "$d" ]; then
+    hdr=$(dd if="$d" bs=5 count=1 2>/dev/null | hexdump -ve '1/4 "%08x"' | cut -c1-8)
+    crc=$(dd if="$d" bs=65536 count=1 2>/dev/null | tail -c +6 | crc32 - 2>/dev/null | cut -d' ' -f1)
+    if [ -n "$hdr" ] && [ "$hdr" = "$crc" ]; then
+        ENV_DATA=$(dd if="$d" bs=65536 count=1 2>/dev/null | tail -c +6 | tr '\0' '\n' | grep -a -E '^(wifi_mac|bt_mac|mac)=')
+        ENV_NOTE="env $d crc ok"
+    else
+        ENV_NOTE="env $d crc mismatch ($hdr vs $crc)"
+    fi
+else
+    ENV_NOTE="env $d not readable"
+fi
+
+CONF_DATA=
+[ -r "$CONF" ] && CONF_DATA=$(grep -E '^(wifi_mac|bt_mac)=' "$CONF")
+conf_get() { printf '%s\n' "$CONF_DATA" | sed -n "s/^$1=//p" | sed -n 1p; }
+
+# SID-derived: sha256("c2air-radio-v1:" purpose ":" w0 w1 w2 w3) -> 6 bytes -> locally administered unicast
+SID=
+if [ -n "${RADIO_ID_SID:-}" ]; then
+    SID=$RADIO_ID_SID
+elif command -v devmem > /dev/null 2>&1 && [ -c /dev/mem ]; then
+    for o in 0 4 8 12; do
+        w=$(devmem $(( SID_BASE + o )) 32 2>/dev/null) || { SID=; break; }
+        SID="$SID${SID:+ }$w"
+    done
+fi
+case "$SID" in *[1-9A-Fa-f]*) ;; *) SID= ;; esac   # all zero / unreadable = no identity
+derive() {   # derive PURPOSE -> aa:bb:cc:dd:ee:ff (nothing without a SID)
+    [ -n "$SID" ] || return 1
+    h=$(printf 'c2air-radio-v1:%s:%s' "$1" "$SID" | sha256sum | cut -c1-12)
+    b0=$(( (0x$(printf '%s' "$h" | cut -c1-2) & 0xfe) | 0x02 ))
+    printf '%02x:%s:%s:%s:%s:%s\n' "$b0" "$(printf '%s' "$h" | cut -c3-4)" "$(printf '%s' "$h" | cut -c5-6)" \
+        "$(printf '%s' "$h" | cut -c7-8)" "$(printf '%s' "$h" | cut -c9-10)" "$(printf '%s' "$h" | cut -c11-12)"
+}
+
+pick() {   # pick PURPOSE ENVKEYS... -> sets ADDR SRC
+    p=$1; shift; ADDR=; SRC=
+    for k in "$@"; do
+        v=$(env_get "$k")
+        [ -n "$v" ] || continue
+        if valid_mac "$v"; then ADDR=$(printf '%s' "$v" | tr 'A-F' 'a-f'); SRC="env:$k"; return 0; fi
+        SRC="env:$k invalid ($v), ignored; "
+    done
+    v=$(conf_get "${p}_mac")
+    if [ -n "$v" ]; then
+        if valid_mac "$v"; then ADDR=$(printf '%s' "$v" | tr 'A-F' 'a-f'); SRC="${SRC}conf:${p}_mac"; return 0; fi
+        SRC="${SRC}conf:${p}_mac invalid ($v), ignored; "
+    fi
+    ADDR=$(derive "$p") && { SRC="${SRC}sid"; return 0; }
+    SRC="${SRC}none (no SID, no override)"; return 1
+}
+
+RC=0
+pick wifi wifi_mac mac; WIFI=$ADDR; WIFI_SRC=$SRC; [ -n "$WIFI" ] || RC=3
+pick bt bt_mac; BT=$ADDR; BT_SRC=$SRC; [ -n "$BT" ] || RC=3
+case $WHAT in
+    wifi) [ -n "$WIFI" ] && echo "$WIFI" ;;
+    bt) [ -n "$BT" ] && echo "$BT" ;;
+    all)
+        echo "wifi=${WIFI:-none}"; echo "wifi_src=$WIFI_SRC"
+        echo "bt=${BT:-none}"; echo "bt_src=$BT_SRC"
+        echo "note=${ENV_NOTE}; conf $CONF $( [ -n "$CONF_DATA" ] && echo 'has keys' || echo 'absent/empty'); sid $( [ -n "$SID" ] && echo readable || echo 'not available')" ;;
+esac
+exit $RC

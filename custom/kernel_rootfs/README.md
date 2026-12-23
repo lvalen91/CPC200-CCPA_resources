@@ -9,9 +9,14 @@ owns the format. This README is only an index.
 Rule kept from the project (ccpa_custom CLAUDE.md, 2026-10-20): U-Boot is never written; the kernel is replaced only
 through U-Boot's own staging path; only the 64 KB env block of the U-Boot area is ever erased.
 
-## Status (as of 2026-10-28; rows are dated individually)
+## Status (rows are dated individually; the table covers 2026-10-19 to 2026-10-21)
 
-Repository state, 2026-10-28: this repository has uncommitted documentation and licence edits and a local-only history rewrite (`mtd2_dump1.bin` dropped; `mtd2_dump2.bin`, identical content, remains in commits `8836cca` to `9746e9f`; pre-rewrite bundle `/tmp/resources-pre-strip-20261028.bundle`). The `unit_info.txt` decision is pending. Nothing has been pushed.
+**Current state (2026-12-22).** The IW416 bench unit runs baseline revision 13: Linux 7.3.10 kernel and recovery,
+rootfs release `20261222T2243Z`, OCBM overlay `20261206T1140Z`, boot default NCM. A second CCPA (RTL8822CS) runs revision 12 and
+the C2Air its 2026-12-01 baseline, both Linux 7.2.15. Each unit's current state and every revision after 5 are recorded in
+`baseline/README.md` Status (this repo's mirror of the OCBM project's `baseline/`); this file does not repeat them.
+
+Repository history (2026-10-28): a history rewrite dropped `mtd2_dump1.bin` (`mtd2_dump2.bin`, identical content, remains in commits `8836cca` to `9746e9f`). The rewritten history is on origin. `unit_info.txt` stays tracked (owner decision, 2026-12-22).
 
 | Item | Status | Evidence |
 |---|---|---|
@@ -32,12 +37,13 @@ Repository state, 2026-10-28: this repository has uncommitted documentation and 
 | Radio on revision 3, IW416: power (`reg_wlan`), SDIO detection, drivers (0 `Unknown symbol` lines), firmware, `hci0` UP, **Wi-Fi scan** (`wifi-scan`, 2.4 + 5 GHz), **Bluetooth discovery after `btmgmt le on`** (LE devices found; `find -b` clean), MFi read; `radio down` back to `lo` + `usb0`, `reg_wlan` disabled | **VERIFIED** 2026-10-20 (observed on the unit) | `hardware_tests/2026-10-20_baseline_rev3_rootfs_radio_iw416.md` |
 | `bt-scan` on revision 3: default `btmgmt find` rejected (status 0x0b): the controller comes up "powered br/edr", LE off. Fixed in ccpa_custom `3eaf996` (B18: `btmgmt le on` first, BR/EDR-only retry, mode named); **revision 4** = rootfs-only rebuild at `9dc14d8`, rootfs sha256 `cbfd4d39…513d` (3,506,176 B), flashed from recovery (`flash-rootfs` rc=0, mtd3 verified); on the unit `radio up` then `bt-scan` enabled LE itself and found LE devices | finding and fix both **VERIFIED** on the unit 2026-10-20 (observed; `radio down` clean, 0 `Unknown symbol` lines) | `hardware_tests/2026-10-20_baseline_rev3_rootfs_radio_iw416.md`; `baseline/README.md` §7.0 B18 |
 | Baseline revision 5 (ccpa_custom `4d706ab`, kernel-only: usbotg1 `vbus-supply` = fixed regulator on GPIO1_IO07, on from boot) staged from two identical dumps of the old partition, `flash-kernel` (wrote and verified mtd2, env erased, U-Boot mtd0 `c60054ca…` unchanged); kernel partition sha256 `35dfb1a5…c871e`, rootfs stays revision 4. Trap: `flash-kernel` does not clear bootstate, so after `reboot-recovery` + kernel flash the first plain `reboot` stays in recovery until `flash_eraseall -q /dev/mtd5` (open item: make `flash-kernel` clear it). Rootfs mdev auto-mount of a FAT32 stick, then FAT32 and exFAT x MBR and GPT (single data partition, no ESP) mount, write, read-back. Port current: owner-stated design ASSUMPTION 5 V, 100-500 mA, not measured | stick enumerates at boot in recovery with no manual GPIO and the layout matrix are **VERIFIED** 2026-10-20/21 (observed on the unit) | `hardware_tests/2026-10-20_baseline_rev3_rootfs_radio_iw416.md` ("Revision 5", "USB stick layout matrix"); `baseline/README.md` §7.0b |
-| Baseline on hardware, not yet exercised: Wi-Fi association and DHCP (`wifi-connect`), Bluetooth pairing/traffic, AP mode (`MWIFIEX_DRIVER_MODE`; the `driver_mode` fix ccpa_custom `672624c` is in the revision-3 image; no `hostapd`), `hcitool scan`, RTL8822CS/BS (no unit), `usb-update` from a stick, GPT+EFI, true-disk-end GPT backup and superfloppy sticks, exFAT hot-plug (FAT32/exFAT x MBR/GPT single-partition mount, write, read-back VERIFIED 2026-10-21), and the host port's real current limit (UNMEASURED; design ASSUMPTION, owner-stated: 5 V, 100-500 mA, the USB 2.0 minimum for data transfer and for an iPhone to connect for CarPlay) (the port's VBUS enable is GPIO1_IO07, MEASURED 2026-10-20: driven high by hand, a stick enumerated, sda1 vfat; until then nothing drove it; the baseline revision-5 kernel holds it high from boot: flashed 2026-10-20/21, the stick enumerated at boot in recovery with no manual GPIO, VERIFIED; 2026-10-21 the rootfs auto-mounted a FAT32 stick via mdev at /mnt/usb, read-write, VERIFIED; FAT32 and exFAT on MBR and GPT all VERIFIED), LED behaviours, key-only SSH login and host-key reuse across a reboot, revision-2 MACs, the 1 s UART-Enter window. *(Updated 2026-10-20: Wi-Fi scan, `mfi-probe` after the fix and `reboot-recovery` from the rootfs have since run, `hardware_tests/2026-10-20_baseline_rev3_rootfs_radio_iw416.md`.)* | **UNVERIFIED** | `baseline/README.md` §7.3 OPEN (hardware) |
+| Baseline on hardware, not yet exercised (2026-10-21 list, since narrowed: an RTL8822CS unit runs the baseline, the box AP runs on `hostapd` since revision 8, bonded Bluetooth reconnect and traffic are verified) | the current list is the UNVERIFIED item of `baseline/README.md` Status | **UNVERIFIED** (see there) | `baseline/README.md` Status, §7.3 OPEN (hardware) |
 | LIVI's own provisioner (`livi-link-provision`), incl. its stock-unit bootstrap | **NEVER RUN**; its sequence was replayed by hand on 2026-10-19 | `livi/README.md` §5 |
 | Rollback LIVI → stock through the rescue system | **UNTESTED**; LIVI's restore needs a LIVI-format backup (`manifest.json`), which we do not have | `livi/README.md` §6 |
 | Restore from the SPI image with a programmer | **UNTESTED** (no programmer on hand) | `backups/20261019_IW416_ocbm_baseline_pre-livi/` |
 
-The bench unit runs the baseline **revision 6** kernel and recovery (FunctionFS; written as `5d982485…70ba`, reads `3462874a…7efb` after U-Boot's head conversion; revision 5's `35dfb1a5…c871e` before it) and the **revision 8** rootfs (sha256 `a5435446…96c1`, release `20261030T2035Z`; revisions 7, 6 and 4 before it) plus a separately built **OCBM overlay** (sha256 `63c36a68…2bef`, ocbmd + btd + carplayd + the session supervisor and radio seam) in the rootfs MTD's last 0x460000 B, since 2026-10-30: it **boots into OCBM by default** (accessory 0x1314:0x2d00, ocbmd up, bootstate cleared) and the GM radio app links and wakes Bluetooth on it with no manual step; `usb-mode default ncm` returns it to the revision-7 NCM boot (flashed and verified on the unit; record in ccpa_custom `baseline/README.md` §2.8/§7.0e — this repo's `baseline/` mirror predates revisions 6-8; the region bytes overwritten are backed up in ccpa_custom's sibling `carlinkit_misc/ccpa_backups/20261030_IW416_pre-rev8/`). *(Updated 2026-10-30: this said revision 5 kernel + revision 4 rootfs since 2026-10-20, the state until 2026-10-30; then the revision 7 rootfs `ecdfcd13…bbd6` with OCBM selected by hand, the state until the revision-8 flash.)* The revision 2-4 history
+On 2026-10-30 the bench unit ran the revision 6 kernel, the revision 8 rootfs and an OCBM overlay, booting into OCBM
+by default; later revisions replaced them (current state above). The revision 2-4 history
 (observed; `hardware_tests/2026-10-20_baseline_rev2_kernel_rootfs.md`, `hardware_tests/2026-10-20_baseline_rev3_rootfs_radio_iw416.md`); its customer MTD holds the
 baseline persist archive written at the first revision-2 rootfs boot (read back on the revision-3 boot; what it
 overwrote is unknown, `mtd4` was never dumped). The unit runs no LIVI
@@ -46,7 +52,7 @@ Corrected 2026-10-20: this said it ran revision 2's rootfs and that the archive 
 that its state was unknown), then that its customer MTD was empty, then that "no LIVI component is left".
 Before staging the next kernel, dump its current `/dev/mtd2` (U-Boot rewrote the head again).
 
-## Handoff (2026-10-20/21)
+## Handoff (state at 2026-10-21; the current state is under Status)
 
 **Done** (each row traces to the Status table above)
 
@@ -54,7 +60,7 @@ Before staging the next kernel, dump its current `/dev/mtd2` (U-Boot rewrote the
 |---|---|
 | Stock U-Boot/kernel update path | documented and reproduced: UpgKey staging, env-erase conversion (`../../documentation/01_Firmware_Architecture/kernel_compilation.md` § Writing a kernel; `hardware_tests/2026-10-19_round_trip/RUNBOOK.txt`) |
 | LIVI | kernel/rootfs analysed (`livi/README.md`), flashed once, then replaced by the baseline |
-| Own vanilla baseline | mainline 7.2.10 kernel with the recovery initramfs inside + squashfs rootfs, revisions 1-5 (`baseline/README.md`), flashed on the IW416 bench unit |
+| Own vanilla baseline | mainline 7.2.10 kernel (at that date; the pin is now 7.3.10) with the recovery initramfs inside + squashfs rootfs, revisions 1-5 (`baseline/README.md`), flashed on the IW416 bench unit |
 | Hardware-verified | recovery SSH/telnet over NCM, rootfs boot, persist, radio up/down, Wi-Fi scan, `bt-scan` (B18), `mfi-probe`, USB host port (needs GPIO1_IO07 high = DT regulator, rev 5), stick auto-mount FAT32/exFAT x MBR/GPT |
 | Docs | corrected in place (corrections are marked inline) |
 
@@ -63,7 +69,7 @@ Before staging the next kernel, dump its current `/dev/mtd2` (U-Boot rewrote the
 - Unit: kernel rev 5 (partition sha256 `35dfb1a5…c871e`) + rootfs rev 4 (`cbfd4d39…513d`); U-Boot untouched (mtd0 full sha256 in `baseline/README.md` §7.0b); radios off (`radio down` is the default state).
 - Artefacts: `ccpa-baseline-build/20261020/rev2` .. `rev5` on the owner's build volume, not in git (map: `baseline/README.md` §7).
 - Build recipe: `baseline/build.sh` in the `ccpa-build` Lima VM Debian chroot (`baseline/README.md` §4, §7.0b).
-- Git: all commits local, nothing pushed (this repo is ahead of origin; ccpa_custom has no remote). `baseline/` here is a mirror of ccpa_custom `baseline/`: re-sync it after any change there. `~/Downloads/github/ocbm` is a stale mirror, left alone on purpose.
+- Git: `baseline/` here is a mirror of the OCBM project's `baseline/`; re-sync it after any change there with that project's `tools/sync_baseline_copy.sh`. The OCBM project publishes through its own mirror repository (`tools/sync_mirror.sh`).
 
 **How to continue** (procedures live in `baseline/README.md`, not copied)
 
@@ -80,7 +86,7 @@ Before staging the next kernel, dump its current `/dev/mtd2` (U-Boot rewrote the
 - Untested on hardware: `wifi-connect` association + DHCP, Bluetooth pairing/traffic, AP mode, LED behaviours, key-only SSH and host-key reuse across a reboot, the 1 s UART-Enter window, RTL8822CS/BS units (and BT attach without a DT node), GPT with an EFI system partition, GPT backup at the true disk end, unpartitioned stick, exFAT hot-plug, `usb-update` from a stick.
 - USB port current is an owner-stated ASSUMPTION (5 V, 100-500 mA), not measured.
 - Open hardening: `flash-kernel` should clear bootstate (needs a recovery-kernel change); stricter staged-head probe for units staging at 0x303080 (`baseline/README.md` §1); recovery/rootfs auto-mount sticks read-write (a read-only default is undecided); LIVI provisioner failure modes, nc-push truncation cause, WDOG1 and the 74HC595 expander (`livi/README.md`), the second reset after `heweiencrypt` (unmeasured, `RUNBOOK.txt`).
-- Docs: `documentation/_index/claims/*.json` carry no revision-5 facts (the checker reported 475 pre-existing problems on 2026-10-19, `documentation/_index/README.md`); OCBM (an alternative version on this baseline) has not been started.
+- Docs: `documentation/_index/claims/*.json` carry no revision-5 facts (the checker reported 475 pre-existing problems on 2026-10-19, `documentation/_index/README.md`).
 - Credentials: files in the published repos hold device credentials/keys; rotation is the owner's call and history is not scrubbed (`backups/20261019_IW416_ocbm_baseline_pre-livi/README.txt`; ccpa_custom `docs/ops/04_OPEN_ITEMS.md` "Settled"). Scope per folder: the `flash_dumps/` rootfs images are in pushed history (owner decision 2026-10-28: they stay published; treat their credentials as exposed); the `kernel_rootfs/backups/` credential images (`mtd2.bin`, `full_16MB_for_programmer.bin`) are not in this repo's history. `unit_info.txt` (the unit's UpgKey fuse words) is in the tree; its fate is undecided (owner). `mtd2_dump1.bin` was removed from the unpushed history; the identical `mtd2_dump2.bin` remains in commits `8836cca`..`9746e9f` (no history rewrite). A pre-strip safety bundle of this repo (`/tmp/resources-pre-strip-20261028.bundle`) holds the old history; the ccpa_custom bundle was not found (UNVERIFIED).
 - Push decisions: the owner said no push while work continues.
 

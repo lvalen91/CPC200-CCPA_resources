@@ -1,0 +1,28 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] aic8800_bsp: the power-state log line says what it is (bookkeeping, no platform power hook)
+
+aicbsp_set_subsys() logs "power state change to 0" at LOGDEBUG (visible with aicwf_dbg_level_bsp 8+)
+and then calls aicbsp_platform_power_off(), which is empty in a build with every CONFIG_PLATFORM_* off
+(this one: no sunxi_wlan_set_power(), no rockchip/amlogic hooks). The chip stays powered until the SDIO
+host is unbound (mmc_remove_host -> mmc_power_off: regulator PD11 and pwrseq PD17 low), which is what
+radio-down does; mmc_hw_reset() from the driver would not help either: with the card's two SDIO
+functions bound it schedules a rescan that removes and re-detects (re-powers) the card, and with one
+function it power-cycles and re-initialises it, so neither can leave the chip off (7.2.10
+drivers/mmc/core/sdio.c mmc_sdio_hw_reset). The line now says that; no behaviour change.
+---
+diff -ruN a/aic8800_bsp/aicsdio.c b/aic8800_bsp/aicsdio.c
+--- a/aic8800_bsp/aicsdio.c	2026-10-19 10:06:20
++++ b/aic8800_bsp/aicsdio.c	2026-10-19 10:20:17
+@@ -192,7 +192,11 @@
+ 	sdio_dbg("%s, subsys: %s, state to: %d\n", __func__, aicbsp_subsys_name(subsys), state);
+ 
+ 	if (cur_power_state != pre_power_state) {
+-		sdio_dbg("%s, power state change to %d dure to %s\n", __func__, cur_power_state, aicbsp_subsys_name(subsys));
++		/* C2Air: driver bookkeeping only. This build has no platform power hook (CONFIG_PLATFORM_* all n):
++		 * aicbsp_platform_power_on/off() do nothing, the chip's regulator (PD11) and reset (PD17) follow
++		 * the SDIO host's bind/unbind (radio-up / radio-down), docs/kernel.md 2 Radio. */
++		sdio_dbg("%s, driver power state %d -> %d due to %s (no platform power control in this build: the SDIO host bind/unbind is the power switch)\n",
++			 __func__, pre_power_state, cur_power_state, aicbsp_subsys_name(subsys));
+ 		if (cur_power_state) {
+ 			if (aicbsp_platform_power_on() < 0)
+ 				goto err0;

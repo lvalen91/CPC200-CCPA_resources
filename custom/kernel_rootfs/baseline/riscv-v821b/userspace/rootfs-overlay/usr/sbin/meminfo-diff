@@ -1,0 +1,56 @@
+#!/bin/sh
+# meminfo-diff [-d] [save NAME | NAME]: where the RAM goes, compactly (docs/kernel.md 9 item 32; iter15).
+#   meminfo-diff            print the breakdown
+#   meminfo-diff -d         print it, drop the clean caches (sync; echo 3 > /proc/sys/vm/drop_caches), print it
+#                           again with the deltas: what was reclaimable (page cache, dentries, inodes) against
+#                           what stays (tmpfs, slab in use, anon, kernel stacks, page tables)
+#   meminfo-diff save NAME  keep this breakdown as /tmp/meminfo.NAME; `meminfo-diff NAME` prints the current
+#                           one with the deltas against it (`save idle` at 60 s, then `idle` after a radio cycle)
+# Lines (kB unless said): /proc/meminfo (MemTotal/Free/Available, Buffers, Cached, Shmem, AnonPages, Mapped,
+# Slab/SReclaimable/SUnreclaim, KernelStack, PageTables, Percpu, VmallocUsed, Unevictable); dentry-state
+# (nr_dentry, nr_dentry_unused, nr_dentry_negative) and inode-nr; the initramfs root, a tmpfs (Shmem is it, and
+# it also counts in Cached), by directory (du -sk) and its largest files (tf:); the page-cache residency of
+# the test rootfs files (pc:, from fincore = mincore over each file: the 4 KiB pages of /mnt/root/bin/busybox,
+# the modules, the firmware and the tools that are decompressed in RAM right now; x4 = kB). Cached minus Shmem
+# is the jffs2 root's page cache (iteration 19; squashfs before; no other file system with a page cache); no
+# /proc/slabinfo in this kernel (no SLUB_DEBUG). Read-only except -d (drop_caches) and save.
+# Needs the test rootfs applets on PATH (awk, du, sort, cut; fincore: /usr/bin/fincore of the test rootfs).
+snap() {   # KEY VALUE [note...] lines, the counters first so the du/find work below does not disturb them
+    awk '/^(MemTotal|MemFree|MemAvailable|Buffers|Cached|Shmem|AnonPages|Mapped|Slab|SReclaimable|SUnreclaim|KernelStack|PageTables|Percpu|VmallocUsed|Unevictable):/ { sub(":", "", $1); print $1, $2 }' /proc/meminfo
+    read -r d1 d2 _ _ d5 _ < /proc/sys/fs/dentry-state 2>/dev/null && { echo "nr_dentry $d1"; echo "nr_dentry_unused $d2"; echo "nr_dentry_negative $d5"; }
+    read -r i1 i2 < /proc/sys/fs/inode-nr 2>/dev/null && { echo "nr_inodes $i1"; echo "nr_inodes_free $i2"; }
+    for d in /tmp /var /etc /usr/local/bin /bin /sbin; do [ -d $d ] && echo "du_kB:$d $(du -sk $d 2>/dev/null | cut -f1)"; done
+    echo "du_kB:/ $(du -skx / 2>/dev/null | cut -f1) (the tmpfs root without the other mounts)"
+    du -akx / 2>/dev/null | sort -rn | awk '$2 != "/" { print }' | while read -r k f; do [ -f "$f" ] && echo "tf:$f $k"; done | head -n 12
+    if command -v fincore > /dev/null 2>&1 && [ -x /mnt/root/bin/busybox ]; then
+        fincore /mnt/root/bin/busybox /mnt/root/lib/modules/*/*.ko /mnt/root/lib/firmware/aic8800d80/* /mnt/root/usr/bin/* /mnt/root/usr/sbin/* 2>/dev/null \
+          | awk '$1 ~ /^[0-9]+$/ { r += $1; t += $2; if ($1 > 0) printf "pc:%s %d (of %d pages)\n", $3, $1, $2 } END { printf "pc_total_pages %d (of %d; x4 = kB)\n", r, t }'
+    else
+        echo "pc_total_pages ? (no fincore on PATH or no /mnt/root/bin/busybox)"
+    fi
+}
+show() {   # show NOWFILE [REFFILE]: "key value rest (+delta)"
+    if [ -n "${2:-}" ] && [ -f "$2" ]; then
+        awk 'NR == FNR { ref[$1] = $2; next } { d = ""; if (($1 in ref) && $2 ~ /^-?[0-9]+$/) d = sprintf("  (%+d)", $2 - ref[$1]); k = $1; v = $2; $1 = ""; $2 = ""; sub(/^  */, ""); printf "%-34s %10s  %s%s\n", k, v, $0, d }' "$2" "$1"
+    else
+        awk '{ k = $1; v = $2; $1 = ""; $2 = ""; sub(/^  */, ""); printf "%-34s %10s  %s\n", k, v, $0 }' "$1"
+    fi
+}
+hdr() { read -r u _ < /proc/uptime; echo "== meminfo-diff: uptime $u s; radios wanted: $(cat /tmp/radio.state 2>/dev/null || echo none); modules: $(awk '{ printf "%s ", $1 }' /proc/modules)"; }
+NOW=/tmp/meminfo.now.$$
+case ${1:-} in
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    -d)
+        hdr; snap > $NOW; echo "== before drop_caches"; show $NOW
+        sync; echo 3 > /proc/sys/vm/drop_caches
+        snap > $NOW.2; echo "== after sync; echo 3 > /proc/sys/vm/drop_caches (delta vs before)"; show $NOW.2 $NOW
+        rm -f $NOW $NOW.2 ;;
+    save)
+        [ -n "${2:-}" ] || { echo "usage: meminfo-diff save NAME"; exit 1; }
+        hdr; snap > /tmp/meminfo.$2; echo "== saved /tmp/meminfo.$2"; show /tmp/meminfo.$2 ;;
+    "") hdr; snap > $NOW; show $NOW; rm -f $NOW ;;
+    *)
+        [ -f /tmp/meminfo.$1 ] || { echo "no /tmp/meminfo.$1 (meminfo-diff save $1 first)"; exit 1; }
+        hdr; snap > $NOW; echo "== now (delta vs /tmp/meminfo.$1)"; show $NOW /tmp/meminfo.$1; rm -f $NOW ;;
+esac
+exit 0

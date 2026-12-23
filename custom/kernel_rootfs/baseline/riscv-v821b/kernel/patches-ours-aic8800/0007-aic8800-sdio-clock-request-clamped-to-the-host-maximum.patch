@@ -1,0 +1,91 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] aic8800: SDIO clock: clamp the request to the host's maximum, log it, and say when the SDK never applies it (D80)
+
+aicbsp_get_feature() asks for FEATURE_SDIO_CLOCK_V3 = 150 MHz on the D80 family. The non-V3 func_init of the
+bsp and the fdrv (the 8801/DC/DW chips) write that straight into host->ios.clock and call set_ios() behind
+the core's back: cap the request at host->f_max (what mmc_set_clock() does) and log request / set / host max /
+actual at KERN_INFO (unchanged from iteration 13; dead code on this board, kept for the other chips).
+Iteration 14: the V3 func_init both drivers run for the D80 (aicwf_sdiov3_func_init, bsp then fdrv) carries
+the same clock write inside the vendor's own `#if 0` block, so on the C2Air the request is never applied and
+the iteration-13 log line could not appear: the bus runs at what the mmc core negotiated (DT max-frequency
+50 MHz, 48 MHz actual, measured iter12/13). Both V3 functions now log "SDIO clock left to the mmc core: N MHz
+(actual M MHz, host max 50 MHz); the SDK's 150 MHz request is compiled out on the D80 path" at KERN_INFO once
+per probe (an "aicbsp:" line at the bsp's probe, an "aic8800_fdrv:" line at the fdrv's). Device check: the two
+lines after radio-up and /sys/kernel/debug/mmc0/ios.
+---
+diff -ruN a/aic8800_bsp/aicsdio.c b/aic8800_bsp/aicsdio.c
+--- a/aic8800_bsp/aicsdio.c	2026-10-19 12:27:33.403750095 -0800
++++ b/aic8800_bsp/aicsdio.c	2026-10-19 12:28:54.579992183 -0800
+@@ -1818,8 +1818,11 @@
+ #if 1//SDIO CLOCK SETTING
+ 	if (feature.sdio_clock > 0) {
+ 		host->ios.clock = feature.sdio_clock;
++		if (host->f_max && host->ios.clock > host->f_max)
++			host->ios.clock = host->f_max;	/* C2Air: never above the host's max-frequency (DT: 50 MHz) */
+ 		host->ops->set_ios(host, &host->ios);
+-		sdio_dbg("Set SDIO Clock %d MHz\n", host->ios.clock/1000000);
++		printk(KERN_INFO "aicbsp: SDIO clock requested %u MHz, set %u MHz (host max %u MHz, actual %u MHz)\n",
++		       feature.sdio_clock / 1000000, host->ios.clock / 1000000, host->f_max / 1000000, host->actual_clock / 1000000);
+ 	}
+ #endif
+ 	sdio_release_host(sdiodev->func);
+@@ -1938,11 +1941,20 @@
+ #if 1//SDIO CLOCK SETTING
+ 	if ((feature.sdio_clock > 0) && (host->ios.timing != MMC_TIMING_UHS_DDR50)) {
+ 		host->ios.clock = feature.sdio_clock;
++		if (host->f_max && host->ios.clock > host->f_max)
++			host->ios.clock = host->f_max;	/* C2Air: never above the host's max-frequency (DT: 50 MHz) */
+ 		host->ops->set_ios(host, &host->ios);
+-		sdio_dbg("Set SDIO Clock %d MHz\n", host->ios.clock/1000000);
++		printk(KERN_INFO "aicbsp: SDIO clock requested %u MHz, set %u MHz (host max %u MHz, actual %u MHz)\n",
++		       feature.sdio_clock / 1000000, host->ios.clock / 1000000, host->f_max / 1000000, host->actual_clock / 1000000);
+ 	}
+ #endif
+ #endif
++	/* C2Air: on the D80 family the SDK's SDIO clock write above sits inside the vendor's "#if 0" block, so the
++	 * FEATURE_SDIO_CLOCK_V3 request (150 MHz) never reaches the host and the bus stays at what the mmc core
++	 * negotiated (DT max-frequency 50 MHz, 48 MHz actual). Say what the host is doing; device check:
++	 * /sys/kernel/debug/mmc0/ios. */
++	printk(KERN_INFO "aicbsp: SDIO clock left to the mmc core: %u MHz (actual %u MHz, host max %u MHz); the SDK's %u MHz request is compiled out on the D80 path\n",
++	       host->ios.clock / 1000000, host->actual_clock / 1000000, host->f_max / 1000000, feature.sdio_clock / 1000000);
+ 	sdio_release_host(sdiodev->func);
+ 
+ 	//1: no byte mode
+diff -ruN a/aic8800_fdrv/aicwf_sdio.c b/aic8800_fdrv/aicwf_sdio.c
+--- a/aic8800_fdrv/aicwf_sdio.c	2026-10-19 12:27:33.419755214 -0800
++++ b/aic8800_fdrv/aicwf_sdio.c	2026-10-19 12:28:54.579992183 -0800
+@@ -3175,8 +3175,11 @@
+ #if 1//SDIO CLOCK SETTING
+ 	if (feature.sdio_clock > 0) {
+ 		host->ios.clock = feature.sdio_clock;
++		if (host->f_max && host->ios.clock > host->f_max)
++			host->ios.clock = host->f_max;	/* C2Air: never above the host's max-frequency (DT: 50 MHz) */
+ 		host->ops->set_ios(host, &host->ios);
+-		AICWFDBG(LOGINFO, "Set SDIO Clock %d MHz\n", host->ios.clock/1000000);
++		printk(KERN_INFO "aic8800_fdrv: SDIO clock requested %u MHz, set %u MHz (host max %u MHz, actual %u MHz)\n",
++		       feature.sdio_clock / 1000000, host->ios.clock / 1000000, host->f_max / 1000000, host->actual_clock / 1000000);
+ 	}
+ #endif
+ 
+@@ -3320,11 +3323,20 @@
+ #if 1//SDIO CLOCK SETTING
+ 	if ((feature.sdio_clock > 0) && (host->ios.timing != MMC_TIMING_UHS_DDR50)) {
+ 		host->ios.clock = feature.sdio_clock;
++		if (host->f_max && host->ios.clock > host->f_max)
++			host->ios.clock = host->f_max;	/* C2Air: never above the host's max-frequency (DT: 50 MHz) */
+ 		host->ops->set_ios(host, &host->ios);
+-		AICWFDBG(LOGINFO, "Set SDIO Clock %d MHz\n", host->ios.clock/1000000);
++		printk(KERN_INFO "aic8800_fdrv: SDIO clock requested %u MHz, set %u MHz (host max %u MHz, actual %u MHz)\n",
++		       feature.sdio_clock / 1000000, host->ios.clock / 1000000, host->f_max / 1000000, host->actual_clock / 1000000);
+ 	}
+ #endif
+ #endif
++	/* C2Air: on the D80 family the SDK's SDIO clock write above sits inside the vendor's "#if 0" block, so the
++	 * FEATURE_SDIO_CLOCK_V3 request (150 MHz) never reaches the host and the bus stays at what the mmc core
++	 * negotiated (DT max-frequency 50 MHz, 48 MHz actual). Say what the host is doing; device check:
++	 * /sys/kernel/debug/mmc0/ios. */
++	printk(KERN_INFO "aic8800_fdrv: SDIO clock left to the mmc core: %u MHz (actual %u MHz, host max %u MHz); the SDK's %u MHz request is compiled out on the D80 path\n",
++	       host->ios.clock / 1000000, host->actual_clock / 1000000, host->f_max / 1000000, feature.sdio_clock / 1000000);
+ 	sdio_release_host(sdiodev->func);
+ 
+ 	//1: no byte mode

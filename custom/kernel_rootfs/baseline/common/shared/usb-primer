@@ -1,0 +1,210 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# usb-primer: get an OCBM adapter's USB identity past GM AAOS 14's USB admission gate. Shared by every OCBM
+# adapter: the CCPA baseline (`net-up ocbm`) and the C2Air product root (`c2air-ocbm-start`).
+#
+# GM's UsbHostManager (VCUUM-470.3 services.jar, user builds) admits only known device types; the OCBM identity
+# (one vendor interface ff/ff/00) is denied before any app can see it ("This USB device is not supported"). It
+# also admits a class-0/0/0 device whose trimmed serial equals the serial of the last ADMITTED device removed
+# (isReconnectedPhoneOrTabletDevice). So the adapter first presents an MTP "phone/tablet" (class 0/0/0, one 6/1/1
+# interface, the board's primer PID, the OCBM gadget's own serial), holds it once the host has configured it,
+# drops it and binds the OCBM gadget. GM admits OCBM as a reconnect. docs/host/01_ANDROID_AND_AAOS.md
+# "GM AAOS 14 USB admission gate". The MTP interface is FunctionFS descriptors written here: no kernel MTP or
+# mass-storage function is needed and nothing answers MTP (GM only reads descriptors).
+#
+#   usb-primer board              the detected adapter and its primer PID ("none": not a known OCBM adapter)
+#   usb-primer run GADGET UDC     one primer cycle, then bind GADGET (the OCBM gadget: configured, unbound) to UDC
+#   usb-primer watch GADGET UDC   run, then run again whenever the host is lost (pidfile /run/usb-primer.pid;
+#                                 SIGTERM drops the primer and exits, leaving GADGET as it is)
+#
+# Gated on the SoC (device-tree compatible), never on a wall clock or the host: on an unknown SoC, with no serial
+# on GADGET, or with a flag file (USB_PRIMER_OFF, any of the paths below) it binds GADGET directly. Priming again
+# happens only after the UDC was neither configured nor suspended for USB_PRIMER_LOSS s (host gone), never while
+# a host holds the link: every OCBM re-enumeration costs the user another GM permission prompt.
+# One exception, IDLE (default 0 = off; set it on VM benches only): a link configured with no OCBM session
+# ($HOST_PRESENT, ocbmd's /tmp/host_present, not 1) primes again after IDLE s, then 2x, 4x, 8x IDLE (and every 8x
+# IDLE after that), until a session opens or the host is really lost. A head unit behind QEMU is restarted while
+# macOS keeps the link configured, so the box never sees the host go and the new guest meets it directly in OCBM
+# mode, which GM denies (isDenyListed 1314/2d00, realk 2026-11-30); a prime that lands before the guest's
+# system_server is up is denied the same way, hence the retries. Off on real head units: each prime is another
+# GM permission prompt, and a real head unit drops the link itself when it restarts.
+set -u
+P_FFS=${USB_PRIMER_FFS:-/run/ocbm-primer-ffs}
+PIDFILE=/run/usb-primer.pid
+PRE=${USB_PRIMER_PRE:-0}
+HOLD=${USB_PRIMER_HOLD:-2}
+GAP=${USB_PRIMER_GAP:-2}
+LOSS=${USB_PRIMER_LOSS:-3}
+IDLE=${USB_PRIMER_IDLE:-0}
+HOST_PRESENT=${USB_PRIMER_HOST_PRESENT:-/tmp/host_present}
+# Per-box overrides, KEY=seconds lines (PRE, HOLD, GAP, LOSS, IDLE), first file found wins: the C2Air's JFFS2 state, the
+# CCPA's persist archive (`persist save` keeps it). For a head unit behind QEMU: macOS configures the primer
+# first and QEMU's usb-host picks it up for the guest seconds later (once 2.4 s, once not within 6 s), so a
+# 2 s hold can end unseen, and a primer right after OCBM dropped was missed; see PRE below. A real head unit configures
+# the primer itself, so 2 s suffices there.
+for c in ${USB_PRIMER_CONF:-/var/lib/ocbm/usb-primer.conf /run/persist/usb-primer.conf}; do
+    [ -r "$c" ] || continue
+    while IFS='=' read -r k v; do
+        case $v in '' | *[!0-9]*) continue ;; esac
+        case $k in PRE) PRE=$v ;; HOLD) HOLD=$v ;; GAP) GAP=$v ;; LOSS) LOSS=$v ;; IDLE) IDLE=$v ;; esac
+    done < "$c"
+    break
+done
+OFF_FILES=${USB_PRIMER_OFF:-/var/lib/ocbm/no_usb_primer /run/persist/no_usb_primer /etc/baseline/no_usb_primer}
+# FunctionFS v2, full + high speed: interface 6/1/1 with bulk IN 0x81, bulk OUT 0x01, interrupt IN 0x82 (28 B).
+DESC='\003\000\000\000\120\000\000\000\003\000\000\000\004\000\000\000\004\000\000\000\011\004\000\000\003\006\001\001\000\007\005\201\002\100\000\000\007\005\001\002\100\000\000\007\005\202\003\034\000\006\011\004\000\000\003\006\001\001\000\007\005\201\002\000\002\000\007\005\001\002\000\002\000\007\005\202\003\034\000\006'
+STRS='\002\000\000\000\020\000\000\000\000\000\000\000\000\000\000\000'
+
+log() {
+    up=?
+    read -r up _ < /proc/uptime 2> /dev/null || :
+    printf 'usb-primer: uptime=%s %s\n' "$up" "$*" >&2
+}
+
+# Known OCBM adapters by SoC. Prints "<adapter> <primer PID>", or "none".
+board() {
+    c=$(tr '\0' '\n' < /proc/device-tree/compatible 2> /dev/null)
+    case $c in
+        *allwinner,sun300i-v821b*) echo "c2air 0xace3"; return ;;
+        *fsl,imx6ull* | *fsl,imx6ul*) echo "ccpa 0x2d0a"; return ;;
+    esac
+    case $(grep -m1 '^Hardware' /proc/cpuinfo 2> /dev/null) in
+        *i.MX6\ Ultra*) echo "ccpa 0x2d0a"; return ;;
+    esac
+    echo none
+}
+
+disabled() {
+    for f in $OFF_FILES; do [ -e "$f" ] && { echo "$f"; return 0; }; done
+    return 1
+}
+
+state() { cat "/sys/class/udc/$UDC/state" 2> /dev/null; }
+
+primer_down() {
+    if [ -d "$PG" ]; then
+        [ -z "$(cat "$PG/UDC" 2> /dev/null)" ] || echo "" > "$PG/UDC"
+    fi
+    [ -z "${holder:-}" ] || { kill "$holder" 2> /dev/null; wait "$holder" 2> /dev/null; holder=; }
+    mountpoint -q "$P_FFS" 2> /dev/null && umount "$P_FFS" 2> /dev/null
+    if [ -d "$PG" ]; then
+        rm -f "$PG/configs/c.1/ffs.primer"
+        rmdir "$PG/configs/c.1/strings/0x409" "$PG/configs/c.1" "$PG/functions/ffs.primer" \
+            "$PG/strings/0x409" "$PG" 2> /dev/null
+    fi
+    :
+}
+
+bind_ocbm() {
+    [ -d "$G" ] || { log "$G is gone (net-down?)"; return 1; }
+    [ "$(cat "$G/UDC" 2> /dev/null)" = "$UDC" ] && return 0
+    echo "$UDC" > "$G/UDC" || { log "binding $G to $UDC failed"; return 1; }
+    log "OCBM bound $(cat "$G/idVendor"):$(cat "$G/idProduct") serial=$(cat "$G/strings/0x409/serialnumber")"
+}
+
+# The primer until the host configures it, then hold and drop. Non-zero: a setup failure.
+primer_up() {
+    [ -z "$(cat "$G/UDC" 2> /dev/null)" ] || echo "" > "$G/UDC"
+    primer_down
+    # PRE: a pause between the previous identity leaving and the primer arriving. 0 on real hardware; QEMU's
+    # usb-host missed a primer that followed the OCBM device's drop within ~1 s (realk VM bench).
+    sleep "$PRE"
+    mkdir -p "$PG/strings/0x409" "$PG/configs/c.1/strings/0x409" "$PG/functions/ffs.primer" "$P_FFS" || return 1
+    cat "$G/idVendor" > "$PG/idVendor" || return 1
+    echo "$PRIMER_PID" > "$PG/idProduct" || return 1
+    for a in bDeviceClass bDeviceSubClass bDeviceProtocol; do echo 0 > "$PG/$a"; done
+    cat "$G/strings/0x409/manufacturer" > "$PG/strings/0x409/manufacturer"
+    cat "$G/strings/0x409/product" > "$PG/strings/0x409/product"
+    echo "$SERIAL" > "$PG/strings/0x409/serialnumber"
+    echo MTP > "$PG/configs/c.1/strings/0x409/configuration"
+    mount -t functionfs primer "$P_FFS" || return 1
+    (exec 3<> "$P_FFS/ep0" && printf "$DESC" >&3 && printf "$STRS" >&3 && exec sleep 2147483647) &
+    holder=$!
+    n=0
+    while [ ! -e "$P_FFS/ep1" ]; do
+        [ "$n" -lt 30 ] || return 1
+        n=$((n + 1))
+        sleep 0.1
+    done
+    ln -s "$PG/functions/ffs.primer" "$PG/configs/c.1/" || return 1
+    echo "$UDC" > "$PG/UDC" || return 1
+    log "$ADAPTER primer $(cat "$PG/idVendor"):$PRIMER_PID bound, serial=$SERIAL; waiting for the host"
+    while [ "$(state)" != configured ]; do
+        disabled > /dev/null && break
+        sleep 0.1
+    done
+    log "primer configured; holding ${HOLD}s"
+    sleep "$HOLD"
+    primer_down
+    sleep "$GAP"
+}
+
+prime() {
+    if [ "$ADAPTER" = none ]; then
+        log "not a known OCBM adapter SoC; binding OCBM directly"
+    elif f=$(disabled); then
+        log "disabled ($f); binding OCBM directly"
+    elif [ -z "$SERIAL" ]; then
+        log "OCBM gadget has no serial (GM matches on it); binding OCBM directly"
+    elif ! primer_up; then
+        log "primer setup failed; binding OCBM directly"
+        primer_down
+    fi
+    bind_ocbm
+}
+
+watch_link() {
+    echo $$ > "$PIDFILE"
+    trap 'primer_down; rm -f "$PIDFILE"; exit 0' TERM INT
+    prime
+    bad=0
+    idle=0
+    idle_next=$IDLE
+    while [ -d "$G" ]; do
+        s=$(state)
+        case $s in
+            configured | suspended) bad=0 ;;
+            *) bad=$((bad + 1)) ;;
+        esac
+        hp=$(cat "$HOST_PRESENT" 2> /dev/null)
+        if [ "$hp" = 1 ]; then
+            idle=0
+            idle_next=$IDLE
+        elif [ "$s" = configured ]; then
+            idle=$((idle + 1))
+        else
+            idle=0
+        fi
+        if [ "$bad" -ge "$LOSS" ] && [ "$ADAPTER" != none ] && ! disabled > /dev/null; then
+            log "host lost (UDC state '$s' for ${bad}s); priming again"
+            prime
+            bad=0
+            idle=0
+            idle_next=$IDLE
+        elif [ "$IDLE" -gt 0 ] && [ "$idle" -ge "$idle_next" ] && [ "$ADAPTER" != none ] && ! disabled > /dev/null; then
+            log "configured ${idle}s with no OCBM session (host never opened it, e.g. GM denied it); priming again"
+            prime
+            idle=0
+            [ "$idle_next" -ge $((IDLE * 8)) ] || idle_next=$((idle_next * 2))
+        fi
+        sleep 1
+    done
+    rm -f "$PIDFILE"
+}
+
+cmd=${1:-}
+if [ "$cmd" = board ]; then
+    board
+    exit 0
+fi
+case $cmd in run | watch) ;; *) echo "usage: usb-primer board | run GADGET UDC | watch GADGET UDC" >&2; exit 2 ;; esac
+G=${2:?GADGET}
+UDC=${3:?UDC}
+[ -d "$G" ] || { log "no gadget $G"; exit 1; }
+PG=${G%/*}/ocbm-primer
+set -- $(board)
+ADAPTER=$1
+PRIMER_PID=${2:-}
+SERIAL=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$G/strings/0x409/serialnumber" 2> /dev/null)
+holder=
+if [ "$cmd" = run ]; then prime; else watch_link; fi

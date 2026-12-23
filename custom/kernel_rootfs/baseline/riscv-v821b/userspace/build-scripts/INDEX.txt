@@ -1,0 +1,58 @@
+Build scripts for the prebuilt rv32 tools (src/userspace/prebuilt-rv32/PROVENANCE.md)
+
+Status as of 2026-10-28 (updated): the scripts were recovered from the Lima VM ccpa-build (its /tmp survived the
+stop; the VM was started only to copy and stopped again). Files are byte-for-byte copies, sha256 verified
+against the VM. Home-directory copies are under /home/zeno.guest in the VM.
+
+Copied here:
+  bluez543-manual.sh            VM /tmp/w13/bluez543-manual.sh   btmon + btmgmt, bluez 5.43 hand compile, readline stub
+  bluez543.sh                   VM /tmp/w13/bluez543.sh          earlier configure/make attempt (superseded by the manual one)
+  hostapd2.sh                   VM /tmp/w13/hostapd2.sh          hostapd 2.11 + hostapd_cli, also wpa_supplicant/wpa_cli;
+                                                                 static against libnl 3.12.0 .a of the iw build; sed-deletes
+                                                                 CONFIG_SAE and CONFIG_WPS from .config before make
+  hostapd.sh                    VM /tmp/w13/hostapd.sh           first pass: writes the .config (with SAE/WPS) and builds
+  hostapd-2.11.config           VM /tmp/w13/hostapd-2.11/hostapd/.config   as left after hostapd2.sh (SAE, WPS removed)
+  wpa_supplicant-2.11.config    VM /tmp/w13/wpa_supplicant-2.11/wpa_supplicant/.config   as left after hostapd2.sh
+  zigcc-rv32                    VM ~/zigcc-rv32                  zig cc wrapper, riscv32-linux-musl
+  zigcc-rv32-O0                 VM ~/zigcc-rv32-O0               variant that appends -O0 -fno-strict-aliasing -fwrapv
+  ar-rv32                       VM ~/ar-rv32                     one line: exec /usr/bin/zig ar "$@"
+  iw-libnl.nl.conf.log          VM /tmp/w/iw/nl.conf.log         libnl 3.12.0 configure log (shows CC=zigcc-rv32)
+  iw-libnl.nl.mk.log            VM /tmp/w/iw/nl.mk.log           libnl make log
+  iw-libnl.iw.mk.log            VM /tmp/w/iw/iw.mk.log           iw 6.17 make log
+
+Not copied / still missing:
+  /tmp/w/iw   is a 46 MB build tree (iw-6.17 + libnl-3.12.0 + objects); no driver script for it exists in the VM.
+              Only the three logs above were taken. The iw build was a plain configure/make with CC=zigcc-rv32
+              (see iw-libnl.nl.conf.log); the exact make invocation for iw was not recorded.
+  The y175-kbuild VM does not hold any of this.
+
+COMPILER FINDING (resolves the PROVENANCE.md discrepancy)
+  Every script and wrapper invokes the absolute path /usr/bin/zig, NOT /usr/local/bin/zig.
+    /usr/bin/zig                 Alpine package zig-0.15.2-r0 (zig version 0.15.2), links the system clang20-libs /
+                                 lld20-libs 20.1.8-r1 ("zig cc --version" -> Alpine clang version 20.1.8)
+    /usr/local/bin/zig           symlink to ~/zig-linux-aarch64-0.13.0/zig (zig version 0.13.0, clang 18.1.6 bootstrap)
+    clang                        not installed as a standalone command in the VM
+  The .comment section of btmon, btmgmt, hostapd, hostapd_cli, wpa_supplicant, wpa_cli (VM /tmp/w13) and of the
+  unstripped /tmp/w/iw/iw-6.17/iw reads "Linker: LLD 20.1.8" / "Alpine clang version 20.1.8". The libnl make log
+  includes /usr/lib/zig/libc/include/..., the Alpine 0.15.2 layout. So these binaries were built by zig cc 0.15.2
+  (Alpine), not 0.13.0. The only 0.13.0 reference is in bluez543.sh (zig objcopy --strip-all, first choice, with
+  /usr/bin/zig as fallback), and bluez543.sh was superseded by bluez543-manual.sh, which strips via link flags (-s).
+  PROVENANCE.md should say zig cc 0.15.2 (Alpine 3.23.4 package, clang/LLD 20.1.8) for btmon, btmgmt, hostapd,
+  hostapd_cli, iw. Not checked: busybox / mtd-utils / hciattach / tcpdump builds (the stripped /tmp/w/out/iw, hcitool,
+  tcpdump and busybox binaries carry no .comment, so their compiler cannot be read from the binary).
+  The 0.13.0 toolchain was used earlier for other tools (busybox-1.37.0 etc. are older, Jun-Aug builds); not verified.
+
+SENSITIVITY SCAN
+  No credentials, keys or tokens found in the copied files (the word "token" appears only in compiler diagnostics
+  in iw-libnl.nl.mk.log). Absolute home paths are present: /home/zeno.guest/zigcc-rv32 and /home/zeno.guest/ar-rv32
+  (CC/AR) and /home/zeno.guest/zig-linux-aarch64-0.13.0/zig in bluez543.sh; the wrappers and scripts also hardcode
+  /tmp/w13, /tmp/w and /usr/bin/zig. They are left unchanged to stay byte-for-byte; to re-run, create
+  /home/zeno.guest/{zigcc-rv32,ar-rv32} or sed the paths.
+  The *.mk.log / *.conf.log files may contain the build user name and uid (uid 501 is visible in nl.conf.log).
+
+Present in the repository:
+  src/userspace/src/hciattach.c   source of the prebuilt hciattach (copied unchanged from the author's
+                                  c2air_uart work tree on 2026-10-28; its own header comment is intact)
+  src/userspace/prebuilt-rv32/qemu-only/build-busybox-1.36.1-rescue.sh   BusyBox 1.36.1 rescue (QEMU only)
+  src/userspace/prebuilt-rv32/busybox-1.37.0.config                       BusyBox 1.37.0 .config
+  reference/fio-livi-link/scripts/common/hostapd-build.config             the hostapd .config base

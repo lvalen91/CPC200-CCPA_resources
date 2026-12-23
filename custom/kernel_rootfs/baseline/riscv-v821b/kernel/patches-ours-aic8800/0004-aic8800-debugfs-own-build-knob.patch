@@ -1,0 +1,46 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] aic8800_fdrv: give the driver's debugfs its own build knob, default off
+
+The fdrv Makefile keys rwnx_debugfs.o, rwnx_fw_trace.o and -DCONFIG_RWNX_DEBUGFS off CONFIG_DEBUG_FS
+with `?=`, so the kernel's CONFIG_DEBUG_FS=y (kept for clk_summary/gpio/musb regdump, docs/kernel.md 6)
+switches the driver's own debugfs on as a side effect: fw trace, rate-control and statistics dumps
+under /sys/kernel/debug/ieee80211/phy0/rwnx that nothing on the C2Air reads (no script, no check in
+docs/kernel.md 8, no OCBM use). Key it off CONFIG_AIC_DEBUGFS instead, default n; build.sh AIC_DEBUGFS=1
+sets it to y for a debug session. The n configuration is the vendor's own (rwnx_debugfs.h carries the
+stubs). Measured in docs/kernel.md 6b (iteration 10): module text and bss only, the kernel is unchanged.
+---
+--- ma/aic8800_fdrv/Makefile	2026-10-18 16:28:55
++++ mb/aic8800_fdrv/Makefile	2026-10-18 16:28:55
+@@ -164,7 +164,9 @@
+ # extra DEBUG config
+ CONFIG_RWNX_SW_PROFILING ?= n
+ CONFIG_RWNX_DBG ?= y
+-CONFIG_DEBUG_FS ?= n
++# C2Air: the driver's debugfs (fw trace, rate/stat dumps) is a dev tool with its own switch, build.sh
++# AIC_DEBUGFS=1, not a side effect of the kernel's debugfs being on (patches-ours-aic8800/0004)
++CONFIG_AIC_DEBUGFS ?= n
+ 
+ obj-$(CONFIG_AIC8800_WLAN_SUPPORT) := $(MODULE_NAME).o
+ $(MODULE_NAME)-y := \
+@@ -200,8 +202,8 @@
+ 	aicwf_steering.o
+ $(MODULE_NAME)-$(CONFIG_BR_SUPPORT)       += aic_br_ext.o
+ $(MODULE_NAME)-$(CONFIG_RWNX_RADAR)       += rwnx_radar.o
+-$(MODULE_NAME)-$(CONFIG_DEBUG_FS)         += rwnx_debugfs.o
+-$(MODULE_NAME)-$(CONFIG_DEBUG_FS)         += rwnx_fw_trace.o
++$(MODULE_NAME)-$(CONFIG_AIC_DEBUGFS)         += rwnx_debugfs.o
++$(MODULE_NAME)-$(CONFIG_AIC_DEBUGFS)         += rwnx_fw_trace.o
+ $(MODULE_NAME)-$(CONFIG_NL80211_TESTMODE) += rwnx_testmode.o
+ $(MODULE_NAME)-$(CONFIG_RWNX_BFMER)       += rwnx_bfmer.o
+ $(MODULE_NAME)-$(CONFIG_RWNX_MUMIMO_TX)   += rwnx_mu_group.o
+@@ -219,8 +221,8 @@
+ 
+ 
+ 
+-ccflags-$(CONFIG_DEBUG_FS) += -DCONFIG_RWNX_DEBUGFS
+-ccflags-$(CONFIG_DEBUG_FS) += -DCONFIG_RWNX_UM_HELPER_DFLT=\"$(CONFIG_RWNX_UM_HELPER_DFLT)\"
++ccflags-$(CONFIG_AIC_DEBUGFS) += -DCONFIG_RWNX_DEBUGFS
++ccflags-$(CONFIG_AIC_DEBUGFS) += -DCONFIG_RWNX_UM_HELPER_DFLT=\"$(CONFIG_RWNX_UM_HELPER_DFLT)\"
+ ccflags-$(CONFIG_RWNX_P2P_DEBUGFS) += -DCONFIG_RWNX_P2P_DEBUGFS
+ 
+ # FW VARS

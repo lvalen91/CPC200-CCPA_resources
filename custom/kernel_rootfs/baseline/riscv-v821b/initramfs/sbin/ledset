@@ -1,0 +1,80 @@
+#!/bin/sh
+# ledset: drive the C2Air LED chain through spidev (hardware.md 7A, decoded from the stock kernel).
+#
+#   ledset [-n COUNT] [-d DEV] off
+#   ledset [-n COUNT] [-d DEV] COLOR[@LEVEL]            every LED the same
+#   ledset [-n COUNT] [-d DEV] SPEC SPEC ...            one SPEC per LED from the SoC end; missing = off
+#   SPEC = COLOR[@LEVEL] | RRGGBB (hex)
+#
+# COLOR: red green blue white yellow cyan magenta off; LEVEL 1..255 (default 1 = dimmest, the boot
+# default). COUNT defaults to LED_COUNT from /etc/led.conf, else 3 (the populated chain, owner-confirmed
+# 2026-10-18): extra groups fall off the end of a shorter chain. DEV defaults to /dev/spidev1.0
+# (DT: mode 0, 3 MHz, 8 bit).
+#
+# Frame: per LED 24 bits GRB, MSB first, one SPI byte per bit (1 -> 0xE0, 0 -> 0x80); 40 zero bytes
+# before and 120 after (the line low > 50 us latches). One write() = one SPI transfer.
+COUNT=; DEV=/dev/spidev1.0
+[ -r /etc/led.conf ] && . /etc/led.conf
+COUNT=${LED_COUNT:-3}
+while [ $# -gt 0 ]; do
+    case $1 in
+        -n) COUNT=$2; shift 2 ;;
+        -d) DEV=$2; shift 2 ;;
+        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        *) break ;;
+    esac
+done
+[ $# -gt 0 ] || { echo "usage: ledset [-n COUNT] [-d DEV] off | COLOR[@LEVEL] | SPEC SPEC ..." >&2; exit 1; }
+case $COUNT in ''|*[!0-9]*) echo "ledset: bad count '$COUNT' (LED_COUNT in /etc/led.conf or -n)" >&2; exit 1 ;; esac
+[ -c "$DEV" ] || { echo "ledset: no $DEV" >&2; exit 1; }
+
+rgb_of() {   # SPEC -> "R G B" decimal on stdout, exit 1 on a bad spec
+    lvl=1; c=$1
+    case $c in *@*) lvl=${c#*@}; c=${c%@*} ;; esac
+    case $c in
+        off) echo "0 0 0" ;;
+        red) echo "$lvl 0 0" ;;
+        green) echo "0 $lvl 0" ;;
+        blue) echo "0 0 $lvl" ;;
+        white) echo "$lvl $lvl $lvl" ;;
+        yellow) echo "$lvl $lvl 0" ;;
+        cyan) echo "0 $lvl $lvl" ;;
+        magenta) echo "$lvl 0 $lvl" ;;
+        [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])
+            echo "$((0x${c%????})) $((0x${c#??} >> 8)) $((0x${c#????}))" ;;
+        *) echo "ledset: bad spec '$1'" >&2; return 1 ;;
+    esac
+}
+
+byte_bits() {   # one 8-bit value -> 8 octal escapes (\340 = 0xE0 for 1, \200 = 0x80 for 0), MSB first
+    v=$1; i=7; s=
+    while [ $i -ge 0 ]; do
+        if [ $(( (v >> i) & 1 )) -eq 1 ]; then s="$s\\340"; else s="$s\\200"; fi
+        i=$((i - 1))
+    done
+    printf %s "$s"
+}
+
+if [ $# -eq 1 ]; then ALL=$1; else ALL=; fi
+FRAME=
+i=0
+while [ $i -lt "$COUNT" ]; do
+    if [ -n "$ALL" ]; then
+        spec=$ALL
+    elif [ $# -gt 0 ]; then
+        spec=$1; shift
+    else
+        spec=off
+    fi
+    rgb=$(rgb_of "$spec") || exit 1
+    r=${rgb%% *}; rest=${rgb#* }; g=${rest%% *}; b=${rest#* }
+    FRAME="$FRAME$(byte_bits "$g")$(byte_bits "$r")$(byte_bits "$b")"
+    i=$((i + 1))
+done
+# zeros come from dd (BusyBox printf cannot emit NUL); the file is then written in one write()
+{
+    dd if=/dev/zero bs=40 count=1 2>/dev/null
+    printf "$FRAME"
+    dd if=/dev/zero bs=120 count=1 2>/dev/null
+} > /tmp/ledframe.bin
+dd if=/tmp/ledframe.bin of="$DEV" bs=4096 2>/dev/null

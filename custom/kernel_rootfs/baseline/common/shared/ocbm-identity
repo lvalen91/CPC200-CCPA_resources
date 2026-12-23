@@ -25,7 +25,11 @@
 
 tmp=
 die() { echo "ocbm-identity: $*" >&2; [ -n "$tmp" ] && rm -f "$tmp"; exit 1; }
-[ -r "$OCBM_NVMEM" ] || die "no $OCBM_NVMEM (NVMEM_IMX_OCOTP not probed?)"
+# OCBM_CHIPID_MEM (board.env): the ID is read as 32-bit words at that physical address with devmem (the C2Air's
+# V821B SID has no nvmem driver); the words are written little-endian, the layout the nvmem path produces.
+if [ -z "${OCBM_CHIPID_MEM:-}" ]; then
+    [ -r "$OCBM_NVMEM" ] || die "no $OCBM_NVMEM (NVMEM_IMX_OCOTP not probed?)"
+fi
 
 # The sysfs nvmem file refuses any read shorter than the device's word size (4 B on imx-ocotp) with
 # EINVAL (drivers/nvmem/core.c bin_attr_nvmem_read, 7.2.10). The first version hashed the output of a
@@ -38,8 +42,19 @@ W=4
 umask 077
 mkdir -p "$OCBM_RUN" || die "cannot create $OCBM_RUN"
 tmp=$OCBM_RUN/.chip-id.raw.$$
-dd if="$OCBM_NVMEM" of="$tmp" bs=$W skip=$((OCBM_CHIPID_OFFSET / W)) count=$((OCBM_CHIPID_LEN / W)) 2>/dev/null \
-    || die "reading the chip ID from $OCBM_NVMEM failed"
+if [ -n "${OCBM_CHIPID_MEM:-}" ]; then
+    : > "$tmp"
+    i=0
+    while [ "$i" -lt "$OCBM_CHIPID_LEN" ]; do
+        v=$(devmem $((OCBM_CHIPID_MEM + i)) 32 2>/dev/null) || die "devmem $OCBM_CHIPID_MEM+$i failed"
+        v=$((v))
+        printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $((v & 255)) $((v >> 8 & 255)) $((v >> 16 & 255)) $((v >> 24 & 255)))" >> "$tmp"
+        i=$((i + W))
+    done
+else
+    dd if="$OCBM_NVMEM" of="$tmp" bs=$W skip=$((OCBM_CHIPID_OFFSET / W)) count=$((OCBM_CHIPID_LEN / W)) 2>/dev/null \
+        || die "reading the chip ID from $OCBM_NVMEM failed"
+fi
 got=$(($(wc -c < "$tmp")))
 [ "$got" -eq "$OCBM_CHIPID_LEN" ] || die "read $got of $OCBM_CHIPID_LEN chip ID bytes (empty or short read)"
 words=$((OCBM_CHIPID_LEN / 4))

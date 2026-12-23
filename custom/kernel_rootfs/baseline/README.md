@@ -9,7 +9,15 @@ daemon, no web UI. Built on the LIVI Link recipe
 (https://github.com/f-io/LIVI, GPL-3.0-or-later; read at version 9.5.0, later upstream versions exist),
 changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
 
-**Status (2026-10-20, revision 5).**
+**Boards.** `build.sh BOARD=<dir>`: `arm-imx6ul` (CCPA, the default; everything below unless marked) and
+`riscv-v821b` (C2Air, Allwinner V821B riscv32). Both share `common/` (recovery `initramfs/`, rootfs skeleton and
+helpers, `shared/`, recipes, the one kernel pin in `versions.env`, Linux 7.3.10) and the CCPA's MTD names and
+numbers. C2Air status (2026-11-30, on Linux 7.2.15; the 7.3.10 kernel is built and QEMU-tested, not flashed): runs this structure with the complete OCBM set (kernel build id `f8d638fe91ce`
+with the musb OUT fix `patches-ours/0016`, rootfs `c2air-baseline nousb`, no USB host port so `RECOVERY_USB=0`);
+wireless CarPlay and wireless Android Auto tested. Board details: `riscv-v821b/README.md`,
+`../docs/boards/05_C2AIR_BASELINE.md`.
+
+**Status (revisions 1-13).**
 - **Revision 1 (commit `333b5a4`) ran on hardware.** Observed in-session, 2026-10-20: its kernel (`default`
   variant of that revision, no USB) was staged for the IW416 bench unit and flashed: `flashcp` rc=0
   ("Verifying 3328/3328"), `/dev/mtd2` sha256 = the staged image, env (`/dev/mtd1`) erased with
@@ -19,15 +27,13 @@ changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/
   go-ahead (the instruction then was "test on board"); the env erase and reboot followed the owner's "continue
   baseline work. env erase and reboot". The same boot exposed bug B1 (§7.3): the serial was
   `OCBM-e3b0c44298fc` (observed), the hash of an empty input, so every unit gets it; the MACs come from the
-  same hash, so they are shared too (INFERRED, not read). (Corrected 2026-10-20: this line said "never flashed
-  or run on a device", then called the run an owner report.)
+  same hash, so they are shared too (INFERRED, not read).
 - **Revision 2 (commit `5e90368`)** fixes B1-B9 and adds recovery SSH, recovery USB (now the default) and
   the on-demand radio, LED and MFi tools. Built (clean, §7), host self-test (`common/tools/selftest.sh`)
   and QEMU smoke tests (§7.2), and **PROVEN-BOOTING on one IW416 unit, 2026-10-20**: kernel + recovery
   + rootfs written over revision 1 from its recovery, both boots observed (§7.4; record in
   CPC200-CCPA_resources `custom/kernel_rootfs/hardware_tests/2026-10-20_baseline_rev2_kernel_rootfs.md`).
-  (Corrected 2026-10-20: this line said "it has not been flashed".)
-- **Revision 3 (this tree)**: a ROOTFS-ONLY revision. Radio tools: `iw`, `wpa_supplicant`/`wpa_cli`/
+- **Revision 3**: a ROOTFS-ONLY revision. Radio tools: `iw`, `wpa_supplicant`/`wpa_cli`/
   `wpa_passphrase`, BlueZ `btmgmt`/`hciconfig`/`hcitool` (no bluetoothd, no D-Bus, no GLib) and the helpers
   `wifi-connect`, `wifi-scan`, `bt-scan` (§2.5); `radio` loads every module after its dependencies (B10, the
   `Unknown symbol` burst) and words interface state the same way in `up` and `status` (B11); the
@@ -38,12 +44,10 @@ changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/
   revision 2 keeps its kernel and takes only the new rootfs (§5 step 6). **The revision-3 rootfs runs on the
   IW416 unit since 2026-10-20** (rootfs only, over revision 2, kernel unchanged; §7.5; record in
   CPC200-CCPA_resources `custom/kernel_rootfs/hardware_tests/2026-10-20_baseline_rev3_rootfs_radio_iw416.md`).
-  (Updated 2026-10-20: this line said "Not flashed; nothing of revision 3 has run on hardware", and before
-  revision 3 that the two fixes were in the tree only, not rebuilt.)
 - **Revision 4 (2026-10-20, §7.0a)**: a rootfs-only rebuild of the revision-3 sources at ccpa_custom `9dc14d8`;
   the only change is `bt-scan` (B18: `btmgmt le on` before `btmgmt find`, BR/EDR-only retry of a refused find).
   Kernel not rebuilt or reflashed. **Runs on the IW416 unit since 2026-10-20** (rootfs sha256 `cbfd4d39…513d`);
-  B18 VERIFIED on hardware. (Updated 2026-10-20: this bullet said the fix was "not in an image".)
+  B18 VERIFIED on hardware.
 - **Revision 5 (2026-10-20, §7.0b)**: a KERNEL-only rebuild; the only change is the DT: usbotg1 gets
   `vbus-supply` = a fixed regulator on GPIO1_IO07 (active high, on from boot, recovery included), the female
   port's VBUS enable MEASURED on the IW416 unit (§1). Kernel config and the 41 modules byte-identical to
@@ -54,8 +58,9 @@ changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/
   the ONLY `.config` change against revision 5 (the 41 modules stay byte-identical, so a unit may take the kernel
   alone for the module tree, but the mode needs the rootfs too). Rootfs: `ocbm-accessory` (static C, §2.8) serves
   ocbmd's `/dev/usb_accessory` over FunctionFS + a raw pty, `net-up ocbm` builds the accessory gadget
-  (0x1314:0x2d00, the stock OCBM identity), `usb-mode [ncm|ocbm|status]` switches at runtime; ocbmd itself is
-  staged on the unit (`/tmp`), not in the image. Built in the `ccpa-build` VM from this tree, host self-test
+  (0x1314:0x2d00, the stock OCBM identity), `usb-mode [ncm|ocbm|status]` switches at runtime; ocbmd itself was
+  hand-staged on the unit (`/tmp`), not in the image (an incomplete install — predates Rule #1; not a supported
+  configuration; since revision 8 the complete OCBM set comes from the overlay). Built in the `ccpa-build` VM from this tree, host self-test
   PASS (131 checks incl. the 13 of the new relay harness), and **RAM-trialled on the IW416 unit under the
   revision-5 kernel** with a test-only `usb_f_fs.ko` built from that kernel's own tree: the unit's USB host (the
   GM bench radio) enumerated the accessory (0x2d00, class 0, one 0xFF/0xFF interface, bulk 0x81/0x01 at 512),
@@ -66,8 +71,7 @@ changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/
   `ocbm-host` on a Mac: everything passed EXCEPT the 512-multiple case — `echo … 496` (one full 512-byte packet per frame)
   got `0 bytes … mismatches=2` with revision 6's relay; fixed in revision 7 (next bullet). The kernel partition was written
   as `5d982485…70ba` and, after U-Boot's head conversion at the first boot (§5), reads `3462874a…7efb` (read back
-  2026-10-30 from recovery, booting `#3 … 15:41:05 UTC`). Revisions 5/4 are superseded. (Updated 2026-10-30: this bullet
-  first said "NOT flashed", then "UNVERIFIED over USB: ECHO/RTT (the 512-multiple ZLP case), CH_CONSOLE, CH_FILE push".)
+  2026-10-30 from recovery, booting `#3 … 15:41:05 UTC`). Revisions 5/4 are superseded.
 - **Revision 7 (2026-10-30, §7.0d): rootfs-only, the relay's host → device fix.** Revision 6's kernel and every rootfs
   file except three: `ocbm-accessory` reads one wMaxPacketSize packet per FunctionFS read (§2.8), `net-up` passes
   `OCBM_ACCESSORY_OPTS`, the release stamp. Self-test PASS. **FLASHED to the IW416 unit and VERIFIED over USB from the
@@ -75,8 +79,8 @@ changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/
   neighbours (395 runs, `mismatches=0` in all), RTT, MFI, CONSOLE, FILE push + pull (md5-equal), IP, SESSION, and a
   13-minute soak (§7.0d). The unit runs rootfs `ecdfcd13…bbd6` (`20261030T1714Z`) on the revision-6 kernel.
 - **Revision 8 (2026-10-30, §7.0e): OCBM is the boot default.** Rootfs-only (revision 6's kernel stays): `usb-mode
-  boot|default|watch`, the `ocbm-overlay` loader, `hostapd`, the relay's first read waits for ENABLE. The OCBM programs
-  (ocbmd, btd, carplayd) and the stock supervisor + radio seam are NOT in this GPL image: they are a separately built
+  boot|default|watch`, the `ocbm-overlay` loader, `hostapd`, the relay's first read waits for ENABLE. The OCBM set
+  (every part of `baseline/common/shared/ocbm-set`, always complete) is NOT in this GPL image: it is a separately built
   **OCBM overlay** (`tools/ocbm_overlay.sh`) in the rootfs MTD's last 0x460000 B, sha256-checked and unpacked into RAM
   at boot (§2.8). **FLASHED and VERIFIED on the IW416 unit**: rootfs `a5435446…96c1` (`20261030T2035Z`) + overlay
   `63c36a68…2bef`; every hands-off boot comes up as the accessory 0x1314:0x2d00 with ocbmd and clears bootstate, the GM
@@ -88,8 +92,52 @@ changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/
   the supervisor restarts a lost Bluetooth stack (btd dead, or hci0 powered off under it) while a host app is
   present, sees its own bring-up wrapper (BusyBox `pgrep -f` reads only the first 1 KiB of a command line), and
   the bond saver writes flash within 3 s of a pairing. **FLASHED and VERIFIED**: overlay `c416d0e3…f350` replaces
-  `63c36a68…2bef`; every fault healed with one `btd`; 4 hands-off reboots; 10-minute soak. *(Updated 2026-10-30:
-  the overlay on the unit was `63c36a68…2bef` until this write.)*
+  `63c36a68…2bef` (both predate Rule #1 and lack parts of today's `ocbm-set`: incomplete installs, not a supported
+  configuration; a current overlay carries the complete set); every fault healed with one `btd`; 4 hands-off reboots; 10-minute soak.
+- **Revision 9 (2026-11-30, §7.0g): GM AAOS 14 admission primer.** Rootfs-only: `usb-primer` presents an MTP device
+  before the OCBM gadget (§2.8). Rootfs `e792e147…9153` (`20261130T0602Z`). **FLASHED and VERIFIED** on the IW416 unit
+  against the GM VCUUM-470.3 realk VM.
+- **Revision 10 (2026-11-30, §7.0h): `usb-primer` IDLE re-prime.** Rootfs-only: the per-box key `IDLE` primes again while
+  the link stays configured with no OCBM session. Rootfs `6125c336…1706` (`20261130T0920Z`). **FLASHED and VERIFIED** on
+  the IW416 unit.
+- **Revision 11 (2026-11-30, §7.0i): `/usr/sbin` links for the whole OCBM set.** Rootfs-only: one link per `bin` line
+  of `baseline/common/shared/ocbm-set` (`ocbmd iap2d carplayd btd aa-bridge airplayd iap_role_switch` → `/opt/ocbm/bin`),
+  where revisions 8-10 linked only `ocbmd btd carplayd`. Rootfs `98399428…5d00` (`20261130T1225Z`). **FLASHED and VERIFIED** on the IW416 unit and the RTL8822CS unit.
+- **Revision 12 (2026-12-01): Linux 7.2.15, the shared board structure.** Kernel + rootfs: the one kernel pin
+  (`common/versions.env`), modules rebuilt for 7.2.15, board-driven hostname and box name prefix. Rootfs
+  `e62c3a46…f3a7` (`20261201T0328Z`); kernel images per radio, staged per unit. **FLASHED and VERIFIED** on both
+  CCPAs: U-Boot converted the staged head on first boot, `uname` 7.2.15, OCBM gadget configured, `radio up both` gave
+  Wi-Fi and `hci0` (chip BD address), `radio down` powered the module off.
+  - IW416 unit: `ccpa-baseline-iw416.zimg` `f3b6a743…7c61`.
+  - RTL8822CS unit: `ccpa-baseline-rtl8822cs.zimg` `8a585563…1e23`. Its DT node carries the Bluetooth reset
+    GPIO1_IO01 as `enable-gpios`. Without the reset, `hci0` never appeared after a warm reboot
+    (`../docs/wireless/01_BT_AND_RADIO.md`).
+  - Re-staging a unit after its first revision-12 boot needs a fresh `mtd2` dump: U-Boot's conversion changes the
+    partition's first 192 KiB, and `flash-kernel` refuses an image staged from the older dump.
+- **IW416 unit build of 2026-12-06 (between revisions 12 and 13, IW416 unit only).** Linux 7.2.15 kernel and rootfs
+  rebuilt from source `ffa5b3e` (recovery `init` ignores UART input unless the board sets `UART_ENTER_RECOVERY`; the
+  CCPA sets it, below), rootfs release `20261206T1144Z`, overlay `20261206T1140Z ffa5b3e` (`9a4118a4…ef09a`), boot
+  default NCM. Kernel partition after U-Boot's conversion `cf9008db…7aba`. Not flashed on the RTL8822CS unit.
+- **Revision 13 (2026-12-22): Linux 7.3.10 (the 7.3 LTS).** Kernel + rootfs; the overlay stays `20261206T1140Z` in
+  flash and loads on 7.3 (bundle `ok`). Port: rebased `arm-imx6ul/patches/0004`, `CONFIG_SYSCTL` in place of
+  `PROC_SYSCTL`; `.config` otherwise differs only in the new `CRYPTO_LIB_AES_{CCM,CTR,ECB,GCM}=m`, same 41 modules.
+  `ccpa-baseline-iw416.zimg` `e508a64a…8dca` (2,163,649 of 3,157,976 B), rootfs `f9e3d2cb…5217`,
+  release `20261222T2243Z`, 3,874,816 B. **FLASHED and VERIFIED on the IW416 unit** (programmer dump of the whole
+  NOR taken first): U-Boot converted the head (`mtd2` `edd549fc…1e09`; `mtd0` and the env unchanged), 0 WARN/BUG,
+  SPI NOR `mx25l12805d` without SFDP, `mfi-probe`, `radio up`/`down` x5, `wifi-scan`, `bt-scan`, `hostapd` AP-ENABLED,
+  OCBM echo at every 512-byte multiple ±1 up to 64 KiB (383 runs, 0 failures), 10 min echo soak (0 mismatches),
+  RTT, MFi sign, NCM transfers with hash checks, memory churn, 3 reboot cycles. One unexplained reboot early in the
+  OCBM tests (no log; not reproduced in later runs). Wireless CarPlay and Android Auto were not re-run on 7.3.10.
+  Still built with `UART_ENTER_RECOVERY=1`. The RTL8822CS unit and the C2Air stay on 7.2.15.
+- **Unit overlay rule.** The overlay recorded for the unit is the newest complete-set overlay with positive test
+  results: Apple CarPlay and Android Auto, wired and wireless where the hardware allows. A newer image replaces it only
+  after it tests positive. 2026-12-01: the IW416 unit (`OCBM-8db8bb9d0561`) and the RTL8822CS unit
+  (`OCBM-588218392321`) run overlay `20261201T0329Z 258055f` (`9cde70e3…b095`, armv7, the complete set; loaded,
+  bundle `ok`, caps `0x1ff`) on revision 12. **Overlay of record**: on both units, wireless Apple CarPlay and wireless
+  Android Auto tested positive from the macOS host app. Wired was not tested. Previous record:
+  `20261130T1216Z` (`696b16aa…8ded`) on rootfs revision 11 (§7.0i). Since 2026-12-06 the IW416 unit carries
+  `20261206T1140Z ffa5b3e` (above); no CarPlay or Android Auto result is recorded for it, so the record stays
+  `20261201T0329Z`.
 - **Radios on hardware (2026-10-20, IW416 only)**: revision 2: `radio up` powered `reg_wlan`, found SDIO
   0x02df:0x9159, loaded `mwifiex_sdio` (`phy0`, `mlan0` admin-up) and `btnxpuart` (`hci0` UP); `radio down`
   returned to radios off (§7.4). Revision 3 (§7.5): the same with **0 `Unknown symbol` lines** (B10) and the
@@ -99,20 +147,25 @@ changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/
   length 945 B on `/dev/i2c-1` at 0x11). Revision 4 (§7.0a): `bt-scan` with the B18 fix VERIFIED (LE enabled by
   the script, devices found).
 - **UNVERIFIED on hardware**: Wi-Fi association (`wifi-connect`, WPA2-PSK and open) and DHCP over Wi-Fi;
-  any Bluetooth pairing or traffic; AP mode (`MWIFIEX_DRIVER_MODE`; no `hostapd`); WPA3 (not built, §2.5);
-  `hcitool scan`; RTL8822CS/BS (no such unit); USB `usb-update` from a stick; GPT with an EFI system partition, GPT with the backup header at the true disk end, unpartitioned (superfloppy) sticks and
+  a fresh Bluetooth pairing (bonded reconnect and traffic VERIFIED, §7.0f); AP mode through `MWIFIEX_DRIVER_MODE` (the box AP uses `hostapd` since revision 8, §2.5); WPA3 (not built, §2.5);
+  `hcitool scan`; RTL8822BS (no such unit); on the RTL8822CS unit (booted the baseline 2026-11-28 through AP, H5
+  Bluetooth, RFCOMM and a CarPlay first video frame on an existing pairing, `docs/wireless/01_BT_AND_RADIO.md`), a fresh
+  iPhone pairing and the GM handoff; USB `usb-update` from a stick; GPT with an EFI system partition, GPT with the backup header at the true disk end, unpartitioned (superfloppy) sticks and
   hot-plug of exFAT sticks (FAT32/MBR enumeration in recovery, and rootfs mount, write and read-back of FAT32 and exFAT on MBR and GPT single-partition sticks, are VERIFIED, §7.0b); the port's real current limit (design ASSUMPTION, owner-stated, 5 V
   100-500 mA, not measured, §7.0b); `flash-kernel` clearing the bootstate mark (open item, §7.0b); LED behaviours; key-only SSH login and a host key reused
   across a reboot (the persist archive itself is read back across reboots, §7.5); the MACs of revision 2;
   the 1 s UART-Enter window into recovery. (`reboot-recovery` from the rootfs WORKED 2026-10-20, §7.5.)
 
-**Handoff (2026-10-20/21).** What is done, the unit's current state and how to continue are in CPC200-CCPA_resources
-`custom/kernel_rootfs/README.md` § Handoff (not repeated here). Procedures stay where they are: rootfs-only flash §5 step 6,
+**Handoff (2026-10-20/21).** The units' current state is in this Status (revision 13, unit overlay rule). The
+2026-10-21 handoff in CPC200-CCPA_resources `custom/kernel_rootfs/README.md` § Handoff records that date only. Procedures stay where they are: rootfs-only flash §5 step 6,
 kernel flash §5 steps 2-3 plus the bootstate trap §7.0b, artefact map §7. Remaining work, same list as there:
 - Untested on hardware: `wifi-connect` association + DHCP, Bluetooth pairing/traffic, AP mode, LEDs, key-only SSH and host-key reuse across a reboot, the 1 s UART-Enter window, RTL8822CS/BS units (and BT attach without a DT node), GPT with an ESP, GPT backup at the true disk end, unpartitioned stick, exFAT hot-plug, `usb-update` from a stick.
+  (superseded in part: bonded Bluetooth reconnect and traffic VERIFIED, §7.0f; the `hostapd` AP up in §7.0g; an RTL8822CS
+  unit ran the baseline 2026-11-28 with its `hostapd` AP serving CarPlay, `docs/wireless/01_BT_AND_RADIO.md`; still untested: a fresh pairing,
+  `MWIFIEX_DRIVER_MODE` AP mode, RTL8822BS)
 - Port current is an owner-stated ASSUMPTION (5 V, 100-500 mA), not measured (§7.0b).
 - Open hardening: `flash-kernel` should clear bootstate (needs a recovery-kernel change, §7.0b); stricter staged-head probe for 0x303080 units (§1); recovery/rootfs auto-mount sticks read-write (a read-only default is undecided).
-- Outside this tree: LIVI provisioner failure modes, nc-push truncation cause, WDOG1, 74HC595 expander, second reset after `heweiencrypt` (all in the resources repo `livi/README.md` and `RUNBOOK.txt`); ledger/claims re-sync; credential exposure and push decisions (owner's). OCBM on this baseline: revision 6's kernel + revision 8's rootfs + the OCBM overlay (§2.8, §7.0c-§7.0e) are on the unit; OCBM is the boot default and the GM radio app links and wakes Bluetooth by itself; left (§7.0e, §7.0f): a fresh iPhone pairing over the baseline (a bonded iPhone's reconnect, 0x5703 handoff and wireless CarPlay video in the GM bridge role were measured 2026-10-30, §7.0f), HFP SCO setup on the baseline backend, MGMT_ENTER_NCM from a host end to end, the UART banner still printing the NCM address in OCBM mode. (Updated 2026-10-30: this said "left: ECHO/CONSOLE/FILE-push over USB with `ocbm-host`", then "left: ocbmd in the image, a persisted boot mode, a bench Wi-Fi AP helper".)
+- Outside this tree: LIVI provisioner failure modes, nc-push truncation cause, WDOG1, 74HC595 expander, second reset after `heweiencrypt` (all in the resources repo `livi/README.md` and `RUNBOOK.txt`); ledger/claims re-sync; credential exposure and push decisions (owner's). OCBM on this baseline: revision 6's kernel + revision 8's rootfs (since replaced by revisions 9 and 10, §7.0g, §7.0h) + the OCBM overlay (§2.8, §7.0c-§7.0e) are on the unit; OCBM is the boot default and the GM radio app links and wakes Bluetooth by itself; left (§7.0e, §7.0f): a fresh iPhone pairing over the baseline (a bonded iPhone's reconnect, 0x5703 handoff and wireless CarPlay video in the GM bridge role were measured 2026-10-30, §7.0f), HFP SCO setup on the baseline backend, MGMT_ENTER_NCM from a host end to end, the UART banner still printing the NCM address in OCBM mode.
 
 Shared with the parallel C2Air (riscv) baseline: `common/`. CCPA-only: `arm-imx6ul/`.
 
@@ -164,7 +217,7 @@ Found while writing this recipe (from files, not hardware):
   uses **0x303080** (CPC200-CCPA_resources `documentation/05_Security_Analysis/kernel_encryption.md`).
   `stage_kernel.py` reads each unit's own values; `board.env`'s 0x302fd8 is only the image budget (the
   smaller value fits both) and `flash-kernel`'s probe offset for "something is staged", which a staging
-  at 0x303080 still satisfies. Precisely (`flash-kernel:99`, `board.env:25` `STAGING_PART_OFFSET`): the
+  at 0x303080 still satisfies. Precisely (`flash-kernel:101-102`, `board.env:25` `STAGING_PART_OFFSET`): the
   probe only refuses an image whose 192 KiB from partition offset 0x302fd8 are all 0xFF. On a 0x303080
   unit that window holds 196,440 B of the real staging, so a staged head passes; its first 168 B
   (0x302fd8-0x30307f) are kernel-body space there, so a non-0xFF byte in them would pass the probe with
@@ -175,8 +228,7 @@ Found while writing this recipe (from files, not hardware):
   (`kernel_encryption.md`), which also covers the vendor FDT at 0x800; a mismatch is refused. The second
   matched on three dumps of the IW416 unit (stock `mtd0.bin`, `full_16MB_for_programmer.bin`, the LIVI-state
   `mtd0_dump.bin`; 2026-10-20); no other unit's fuse words are on file. LIVI's `read_env`
-  (`imx6ul-uboot/src/lib.rs:87-120`) checks neither the second CRC. (Corrected 2026-10-20: this said the
-  second check was not added.)
+  (`imx6ul-uboot/src/lib.rs:87-120`) does not check the second CRC.
 
 ---
 
@@ -188,7 +240,7 @@ power on -> vendor HAB U-Boot (untouched) -> reads 0x302fd8 B @0x40000, decrypts
          -> recovery initramfs /init (PID 1)
               pseudo fs, /run tmpfs, /run/ocbm identity
               'rootfs' MTD holds a squashfs with /etc/baseline-release, /init, /sbin/init?
-              'bootstate' marker clear?   nobody pressed Enter on the UART within 1 s?
+              'bootstate' marker clear?   no manual UART recovery request (CCPA only)?
                  yes -> write marker, move /dev + /run, switch_root -> rootfs /init -> busybox init
                         rcS: mdev -d (USB sticks), NCM 192.168.50.2 + DHCP(.100) + dropbear (key or
                         password); if NCM and SSH are up: clear marker, red LED off
@@ -198,6 +250,11 @@ power on -> vendor HAB U-Boot (untouched) -> reads 0x302fd8 B @0x40000, decrypts
                         ccpa-baseline/ bundle flashed if it differs from flash
 ```
 
+- **Pending CCPA boot-image change (2026-12-01).** The shared recovery initramfs ignores UART input during boot
+  by default. C2Air uses that default. The i.MX6UL CCPA variants share the explicit `UART_ENTER_RECOVERY=1`
+  setting in `arm-imx6ul/board.env` (still set for revision 13, 2026-12-22). For their next rollout, remove that setting, rebuild the affected boot
+  images, and verify that a newline during a normal boot reaches the rootfs and that `reboot-recovery` still
+  enters recovery.
 - **Console**: UART pads, `ttymxc0` 115200. UART shell in both recovery and rootfs, unauthenticated
   (physical access to the pads is the credential).
 - **NCM**: device 192.168.50.2/24, `udhcpd` hands the host exactly 192.168.50.100 (one-address pool;
@@ -216,7 +273,7 @@ power on -> vendor HAB U-Boot (untouched) -> reads 0x302fd8 B @0x40000, decrypts
   into the default kernel; those requests only arise in modular `USB_HOST=1` builds. It never loads the MMC
   host or a chip driver: their aliases are only `of:` (48) and `sdio:` (12), for `btnxpuart`, `hci_uart`,
   `mwifiex_sdio`, `rtw88_8822bs`/`cs` and `sdhci_esdhc_imx` (VERIFIED in the revision-2 default rootfs's
-  `modules.alias`, 2026-10-20; corrected the same day: this listed `fs-*`/`nls_*` and `platform:`/`serdev:`). No chipset is named in
+  `modules.alias`, 2026-10-20). No chipset is named in
   the DT unless the image is a radio one (§2.5), per CLAUDE.md "never hardcode a chipset".
 - **MFi**: only `/dev/i2c-1`, address 0x11 (the `&i2c2` controller on the UART5 pads, numbered 1 by
   the imx6ul.dtsi aliases); `mfi-probe` reads it (§2.4). No bridge daemon.
@@ -236,7 +293,7 @@ One file, read by `common/shared/net-up` in both the recovery initramfs and the 
 | Mode | VID:PID | Function | In the baseline |
 |---|---|---|---|
 | NCM (default) | 0x1314:0x1520, class 0xef/2/1 | `ncm.usb0` | yes (enumerated on hardware 2026-10-20) |
-| OCBM | 0x1314:0x2d00, class 0 (interface 0xFF/0xFF/0x00) | `ffs.ocbm` (FunctionFS) served by `ocbm-accessory`, which provides `/dev/usb_accessory` for ocbmd (§2.8) | rootfs, revision 6; `net-up ocbm` / `usb-mode ocbm` (on the IW416 unit since 2026-10-30, OCBM link proven, §7.0c). **Revision 8: the boot default** whenever a valid OCBM overlay is in flash (§2.8, §7.0e); NCM is then the fallback and the escape hatch (`usb-mode default ncm`). *(Corrected 2026-10-30: up to revision 5 this row and `net-up` said "FunctionFS + ocbmd" and "refuses". ocbmd opens ONE read-write accessory node and cannot use FunctionFS's endpoint files itself, so the mode needs the relay; it existed nowhere before revision 6.)* |
+| OCBM | 0x1314:0x2d00, class 0 (interface 0xFF/0xFF/0x00) | `ffs.ocbm` (FunctionFS) served by `ocbm-accessory`, which provides `/dev/usb_accessory` for ocbmd (§2.8) | rootfs, revision 6; `net-up ocbm` / `usb-mode ocbm` (on the IW416 unit since 2026-10-30, OCBM link proven, §7.0c). **Revision 8: the boot default** whenever a valid OCBM overlay is in flash (§2.8, §7.0e); NCM is then the fallback and the escape hatch (`usb-mode default ncm`). The mode needs the relay (new in revision 6): ocbmd opens ONE read-write accessory node and cannot use FunctionFS's endpoint files itself. |
 | ACM debug | 0x1d6b:0x0104 | `acm.GS0` | recovery only (unauthenticated shell) |
 
 - Strings: iManufacturer **"Magic Communication Tec."**, iProduct **"Auto Box"** (the stock
@@ -269,8 +326,8 @@ One file, read by `common/shared/net-up` in both the recovery initramfs and the 
   against a pure NCM gadget is UNVERIFIED. `riddle_default.conf` lists USBPID 1521
   (`CPC200-CCPA_resources/custom/docs/README.md:366-367`); that is the vendor's default config, not
   what the NCM CFW gadget was read enumerating.
-- Not in the baseline (OCBM-phase item, provenance UNVERIFIED): the phone-facing gadget in
-  `tools/projection_up.sh:49-50` uses 0x08e4:0x01c0 with the same strings.
+- Not in the GPL image (it belongs to the OCBM set, installed with the overlay; provenance UNVERIFIED): the
+  phone-facing gadget in `tools/projection_up.sh:56-57` uses 0x08e4:0x01c0 with the same strings.
 
 ### 2.2 Recovery (inside the kernel image): only what recovers the box
 
@@ -321,10 +378,6 @@ One file, read by `common/shared/net-up` in both the recovery initramfs and the 
   22-54 s, an estimate with no source given; on 2026-10-19 the erase + write of LIVI's kernel took ~20 s
   (RUNBOOK, Stage 1), the env erase came after it. A *failed* write with power still on is recoverable: recovery keeps running from RAM, retry
   or `--restore`.
-- **WARNING: in the default build (`RECOVERY_USB=1`) stick flashing is automatic.** Every recovery boot starts
-  `usb-update` in the background. With a `ccpa-baseline/` bundle on the stick it writes the rootfs, then the kernel
-  (skipped if the rootfs step failed), unattended, and reboots if it wrote anything. Power loss during a kernel write
-  can need a SPI programmer. **Remove the stick unless you intend to install.** *(Added 2026-11-28.)*
 - **USB** (`RECOVERY_USB=1`, default): vfat and exFAT built in, MBR and GPT built in (`MSDOS_PARTITION`,
   `EFI_PARTITION`). `usb-update` runs last, in the background, bounded and quiet (log
   `/run/usb-update.log`): `usb-mount --wait 20` mounts the **first suitable FAT12/16/32 or exFAT data partition
@@ -371,7 +424,7 @@ UNTESTED, not built).
 
 - **BusyBox** full (410 applets) incl. the i2c tools (`i2cdetect i2cget i2cset i2cdump i2ctransfer`),
   `mdev`, `passwd` (sha512-crypt by default, `full.fragment`), MTD/UBI tools, `modprobe`/`depmod`.
-  **Gotcha (measured 2026-10-30, §7.0f): `pgrep -f`/`pkill -f` see only the first 1 KiB of a command line**
+  **BusyBox limit (measured 2026-10-30, §7.0f): `pgrep -f`/`pkill -f` see only the first 1 KiB of a command line**
   (`PROCPS_BUFSIZE`; a `sh -c` whose marker sat behind 1,500 bytes was invisible to `pgrep -f`), while `grep -l PAT
   /proc/[0-9]*/cmdline` reads all of it, NULs included. Long `sh -c` wrappers are found with the latter. The
   interactive shell's line editor takes at most 1,024 bytes per line: a longer line typed on the UART is dropped.
@@ -391,7 +444,7 @@ UNTESTED, not built).
   revision-3 image (B13; in an ARM chroot it waited for a lock held 2 s and gave up after 11 s on one held
   14 s); the revision-2 rootfs failed there (`flock: unrecognized option: w`). **VERIFIED on the IW416 unit
   2026-10-20, revision 3** (§7.5): the chip at 0x11 on `/dev/i2c-1`, DeviceVersion 0x03, certificate length
-  945 B. (Corrected 2026-10-20: this said the chip reads were UNVERIFIED on the board.)
+  945 B.
 - **Radios**: `radio up|down|status`, `radio-up`, `radio-down`; Wi-Fi `wifi-connect`, `wifi-scan`, `iw`,
   `wpa_cli`; Bluetooth `bt-scan`, `btmgmt`, `hciconfig`, `hcitool`, `hciup` (§2.5).
 - **Passwords and keys**: `passwd` (wrapper in `/usr/sbin`: busybox passwd through the `/etc/shadow` →
@@ -400,7 +453,8 @@ UNTESTED, not built).
   marker and reboots into recovery.
 - **USB mode and the OCBM overlay** (revision 8, §2.8): `usb-mode [status|ncm|ocbm|default [ncm|ocbm]]`,
   `ocbm-overlay [status|load|start|check|write|erase]`; `/opt/ocbm` (the overlay's RAM mount point), `/script` and
-  `/usr/sbin/{ocbmd,btd,carplayd}` as links into it. No OCBM program is in the image.
+  a `/usr/sbin` link for every program of the OCBM set (`build.sh` derives them from `ocbm-set`) into it (rootfs
+  revisions <= 10 carry only the `ocbmd`, `btd` and `carplayd` links, §7.0e). No OCBM program is in the image.
 
 ### 2.5 Radios on demand: ONE rootfs and ONE kernel config for every radio
 
@@ -419,7 +473,7 @@ wireless interface up (driver names: `mlan0` on mwifiex, `wlan0` on rtw88; enume
 round trips); prints what it did. `radio down` stops `wifi-connect`'s daemons, reverses the rest, prints the `reg_wlan` state (it does not
 check it) and fails if an SDIO card is still present. Unknown chip: reported, nothing loaded (the module stays powered until `radio down`).
 Every module is loaded after the modules it depends on, read from the kernel's own `modules.dep`, each with
-`insmod` (`arm-imx6ul/rootfs/lib/baseline/radio-lib.sh` `mod_load`), never with BusyBox `modprobe` (B10, §1).
+`insmod` (`common/rootfs/lib/baseline/radio-lib.sh` `mod_load`), never with BusyBox `modprobe` (B10, §1).
 `radio up` and `radio status` describe a wireless interface the same way (B11): administrative state
 (IFF_UP), carrier, operstate, e.g. `mlan0: administratively up, no carrier (operstate down)`, which is the
 state until `wifi-connect` joins a network; `radio status` adds the association (`iw dev <if> link`) and
@@ -427,7 +481,7 @@ whether `wifi-connect`'s `wpa_supplicant` runs.
 
 | SDIO vendor:device | Chip | Wi-Fi | Bluetooth | Image |
 |---|---|---|---|---|
-| 0x02df:0x9159 | NXP IW416 (SD8978) | `mwifiex_sdio`, `mrvl/sdiouartiw416_combo_v0.bin` (also starts BT); `MWIFIEX_DRIVER_MODE=0x3 radio up` for AP+station: `driver_mode` is a parameter of `mwifiex`, not `mwifiex_sdio` (`strings` of the shipped `mwifiex.ko`: `parm=driver_mode:station=0x1(default), ap-sta=0x3…`; `mwifiex_sdio.ko` has no `parm=`), so `radio` loads `mwifiex driver_mode=<n>` before `mwifiex_sdio`: in the revision-3 image (B14); the revision-2 rootfs on the unit still passes it to `mwifiex_sdio`. AP mode is UNVERIFIED (no `hostapd`, and wpa_supplicant is built without AP mode). (Corrected 2026-10-20.) | `btnxpuart` after the combo firmware ("FW already running" path), DT `nxp,88w8987-bt` | `-iw416` |
+| 0x02df:0x9159 | NXP IW416 (SD8978) | `mwifiex_sdio`, `mrvl/sdiouartiw416_combo_v0.bin` (also starts BT); `MWIFIEX_DRIVER_MODE=0x3 radio up` for AP+station: `driver_mode` is a parameter of `mwifiex`, not `mwifiex_sdio` (`strings` of the shipped `mwifiex.ko`: `parm=driver_mode:station=0x1(default), ap-sta=0x3…`; `mwifiex_sdio.ko` has no `parm=`), so `radio` loads `mwifiex driver_mode=<n>` before `mwifiex_sdio`: in the revision-3 image (B14); the revision-2 rootfs passes it to `mwifiex_sdio`. AP mode through `MWIFIEX_DRIVER_MODE` is UNVERIFIED (wpa_supplicant is built without AP mode; the box AP uses `hostapd`, revision 8). | `btnxpuart` after the combo firmware ("FW already running" path), DT `nxp,88w8987-bt` | `-iw416` |
 | 0x024c:0xc822 | Realtek RTL8822CS | `rtw88_8822cs`, `rtw88/rtw8822c_fw.bin` | `hci_uart` H5 + `btrtl`, `rtl_bt/rtl8822cs_fw.bin` + `rtl8822cs_config.bin`, DT `realtek,rtl8822cs-bt` | `-rtl8822cs` |
 | 0x024c:0xb822 | Realtek RTL8822BS | `rtw88_8822bs`, `rtw88/rtw8822b_fw.bin` | none (LIVI: btrtl knows the 8822B over USB only; UNVERIFIED) | `-rtl8822bs` = `-none` |
 
@@ -473,12 +527,12 @@ there is no wireless interface or HCI device.
   controller without LE, or an LE that does not come on, gets a BR/EDR-only find (`-l`: exit 1); an
   interleaved find still refused (0x0b, or 0x0c Not Supported) is retried with `-b`. Each find prints its
   mode ("BR/EDR and LE", "LE only", "BR/EDR only"); exit 1 when discovery did not start.
-- **Not provided, and why.** *(Corrected 2026-10-30: AP mode, listed below as not built, is in revision 8:
-  `hostapd`, WPA2-PSK only.)* WPA3-SAE (and OWE, DPP): wpa_supplicant 2.12 implements the elliptic-curve
+- **Not provided, and why.** (AP mode is provided since revision 8: `hostapd`, WPA2-PSK only.) WPA3-SAE (and OWE,
+  DPP): wpa_supplicant 2.12 implements the elliptic-curve
   primitives (`crypto_ec_*`) only in `src/crypto/crypto_openssl.c` and `crypto_wolfssl.c`; the internal crypto
   has none, so SAE would need a static OpenSSL or wolfSSL: not cheap, not built. Whether the IW416 firmware
-  and mwifiex could do SAE at all is UNKNOWN. Also not built: 802.1X/EAP, WPS, P2P, AP mode (no `hostapd`;
-  wpa_supplicant without `CONFIG_AP`), D-Bus control, `bluetoothctl`/`bluetoothd` (D-Bus + GLib), a pairing
+  and mwifiex could do SAE at all is UNKNOWN. Also not built: 802.1X/EAP, WPS, P2P, AP mode in wpa_supplicant
+  (no `CONFIG_AP`), D-Bus control, `bluetoothctl`/`bluetoothd` (D-Bus + GLib), a pairing
   agent, `btattach`/`hciattach`. `key_mgmt` is plain `WPA-PSK` (with optional PMF); the SHA-256 variant is
   left out until a radio is seen doing it.
 - **BlueZ without GLib or D-Bus** (`common/recipes/userspace.sh` `build_bluez_tools`): BlueZ's configure
@@ -530,6 +584,17 @@ there is no wireless interface or HCI device.
 | rootfs, a way in not up (reason on the console, `/run/baseline/rcS.log`) | heartbeat | on |
 
 ### 2.8 OCBM mode (revision 6, 2026-10-30; relay host → device fix in revision 7; the boot default since revision 8): `usb-mode`
+
+**GM AAOS 14 admission primer (`usb-primer`, rootfs).** `net-up ocbm` does not bind the UDC itself when
+`usb-primer` is installed: `usb-primer watch` first presents an MTP device (class 0/0/0, one 6/1/1 interface,
+PID `0x2d0a` on the CCPA, the gadget's own `OCBM-…` serial), holds it 2 s once the host has configured it, drops
+it and binds the OCBM gadget, because GM's VCUUM-470.3 user builds deny the OCBM identity unless the same serial
+was just admitted as a phone or tablet. It runs only on a known OCBM adapter SoC (device-tree `fsl,imx6ull` /
+`fsl,imx6ul` here, `allwinner,sun300i-v821b` on the C2Air) and binds directly elsewhere or when
+`/run/persist/no_usb_primer` or `/etc/baseline/no_usb_primer` exists. Timing overrides: `/run/persist/usb-primer.conf`
+(`PRE=3` and `IDLE=20` for a head unit behind QEMU; keep them with `persist save`). `net-down` stops it first; `usb-mode
+status` shows it; log `/run/log/usb-primer.log`. Rule and evidence: `docs/host/01_ANDROID_AND_AAOS.md`
+"GM AAOS 14 USB admission gate".
 
 **What ocbmd needs and what the kernel has.** `box/ocbmd` (`ACC_DEV`, `main.rs`) opens ONE read-write node,
 `/dev/usb_accessory`, sets it `O_NONBLOCK`, polls it for `POLLIN`/`POLLOUT` on its single-threaded loop, and
@@ -586,8 +651,7 @@ NCM's data interface. The stock OCBM gadget is a pure accessory too (`ocbm_boot.
 0xFF at the interface, PID 0x2d00). Hence one function at a time: `usb-mode ocbm` takes NCM down (an SSH session
 over NCM that issues it is cut; the switch completes, `SIGHUP` ignored) and `usb-mode ncm` brings NCM, DHCP and
 dropbear back. **Since revision 8 the boot default is OCBM whenever a valid OCBM overlay is in flash** (below);
-`usb-mode ncm|ocbm` switches until the next boot. *(Corrected 2026-10-30: up to revision 7 this read "The default at
-boot stays NCM; OCBM is RAM-selected and a reboot reverts it".)* The order in
+`usb-mode ncm|ocbm` switches until the next boot (up to revision 7 the boot default was NCM). The order in
 `net-up ocbm`: `mkdir functions/ffs.ocbm` → `mount -t functionfs ocbm /run/ocbm/ffs` → start `ocbm-accessory`
 (it writes the descriptors; `ep1`/`ep2` appear, waited for) → link the function → bind the UDC; `net-down`
 reverses it (unbind, stop the relay — which hangs ocbmd up and waits for it —, unmount, remove). `f_fs`
@@ -596,9 +660,10 @@ registers the `functionfs` filesystem type only once an `ffs.*` instance exists 
 that `mkdir`, and `net-up` says so.
 
 **What runs over it, and what does not.** ocbmd is NOT in this GPL image (a Rust program of the Unlicense tree,
-outside this recipe); since revision 8 it comes from the **OCBM overlay** (below), and by hand it can still be staged
-(`usb-mode ocbm /tmp/ocbmd`, or `OCBMD=... net-up ocbm`; without one the relay still serves the node and a hand-started
-ocbmd attaches). The channels that need only the box itself all work — VERIFIED over USB 2026-10-30 against `ocbm-host` on a Mac and
+outside this recipe); since revision 8 it comes, with the rest of the complete OCBM set, from the **OCBM overlay** (below). The
+relay also accepts a hand-staged ocbmd (`usb-mode ocbm /tmp/ocbmd`, or `OCBMD=... net-up ocbm`; without one the relay
+still serves the node and a hand-started ocbmd attaches): that is a manual development step, only with the owner's
+direct authorization, and a unit running hand-copied OCBM parts is INCOMPLETE and must not be distributed. The channels that need only the box itself all work — VERIFIED over USB 2026-10-30 against `ocbm-host` on a Mac and
 the GM radio's `gm_ccpa` app (§7.0c), and again from the flashed revision-7 image (§7.0d): HELLO/HELLO_ACK, ECHO (every
 frame size that is a multiple of 512 B up to 64 KiB and its neighbours, 395 runs, `mismatches=0`; revision 6's relay
 failed the 512-byte one, see above), RTT (64 B p50 0.57 ms, 65536 B p50 39 ms, 0 timeouts),
@@ -606,33 +671,36 @@ failed the 512-byte one, see above), RTT (64 B p50 0.57 ms, 65536 B p50 39 ms, 0
 **MFI** (the chip at `/dev/i2c-1` 0x11: 945-byte certificate, 128-byte RSA signature, under `/tmp/carplay_mfi.lock`
 like `mfi-probe`), **CONSOLE** (a root shell on `/dev/ptmx`), **FILE** push and pull (1 MiB, CRC-checked, byte-exact,
 16/40 Mbps), **LOG** streaming, **IP** (TCP to a box-local port), MGMT_INFO, SUBSCRIBE/HOST_PRESENT/heartbeats, CT_STOP;
-since revision 8 also **MGMT_ENTER_NCM** (persists `usb-mode default ncm`, then reboots; below). With the full
-overlay the **session supervisor** runs too (`tools/session_supervisor.sh`, unmodified): a host SUBSCRIBE brings the
+since revision 8 also **MGMT_ENTER_NCM** (persists `usb-mode default ncm`, then reboots; below). The
+overlay's **session supervisor** runs too (`tools/session_supervisor.sh`, unmodified): a host SUBSCRIBE brings the
 radios up through the radio seam's `baseline` backend (`radio up`), applies the app's `wifi_ssid`/`wifi_pass` to
 `/etc/hostapd.conf` for the 0x5703 handoff, raises the box's own AP (`hostapd` + `udhcpd` on 192.168.43.0/24) only when
 the app does not push `wifi_ap: false`, and starts `btd`; a host that goes away takes the radios down (results:
 §7.0e). **Not supported** on this baseline, and why: `iap2d` / wired CarPlay (needs the Android
 `/dev/android_iap2` + `/sys/class/android_usb` gadget nodes on the phone port, which mainline has not; the phone port
-`usbotg1` is a HOST port here, §2.3; the stock `projection_up.sh` therefore exits 2, "box misconfigured", and the
-supervisor neither arms nor escalates); the supervisor's escalation ladder (phone_reset, ocbmd restart, reboot: it
+`usbotg1` is a HOST port here, §2.3; the overlay installs `iap2d` and `iap_role_switch` all the same, as every OCBM
+install does, and the path reports itself unsupported at run time: `projection_up.sh` runs only for a wired iPhone
+enumerated on the bus and then exits 2, "wired CarPlay not supported on this kernel", and the supervisor neither arms
+nor escalates); the supervisor's escalation ladder (phone_reset, ocbmd restart, reboot: it
 recovers a wired session, and its ocbmd restart would start a second ocbmd beside the relay's; inhibited by the overlay,
-`/tmp/no_escalate`); `aa-bridge` (not in the overlay: wired Android Auto pumps over a host app's CH_IP and the GM app
-has no Android Auto head unit; `/dev/bus/usb` on the host port exists, untried); WPA3/SAE on the box AP (hostapd is
+`/tmp/no_escalate`); wired Android Auto (`aa-bridge` is installed with the rest of the set, but wired Android Auto
+pumps over a host app's CH_IP and the GM app has no Android Auto head unit; `/dev/bus/usb` on the host port exists,
+untried); WPA3/SAE on the box AP (hostapd is
 built with internal crypto, §2.5); HFP SCO setup after `btd`'s controller reset (`radio_hal.sh sco_on` has no mapping
 for the baseline backend: exit 3, call audio over SCO not restored). CH_ETH (`ocbm-host bridge`) has no NCM netdev to
 bridge in OCBM mode. `ocbmd` reads the Wi-Fi MAC for its identity line from the first `/sys/class/net/*/phy80211`
 interface since 2026-10-30 (`mlan0` here, `wlan0` on Realtek; it hard-coded `wlan0` before), so the field is empty
-until the radios are up. *(Corrected 2026-10-30: up to revision 7 this paragraph said ocbmd had to be staged in `/tmp`,
-that the supervisor, `/script/*`, `carplayd` and `hostapd` were absent and `btd` untried, and that MGMT_ENTER_NCM fails.)*
+until the radios are up.
 
 **Revision 8: OCBM at boot, from a separate overlay.** Owner goal (2026-10-30): the box boots into OCBM and the host
 app links and initializes it with no manual step.
-- **Licence boundary.** This image stays GPL-only and buildable from this recipe and its pinned sources; the OCBM
-  programs (ocbmd, btd, carplayd: this repository's Unlicense Rust, linking crates under their own licences) and the
-  stock OCBM scripts travel as ONE separately built image, the **OCBM overlay** (`tools/ocbm_overlay.sh`, outside
-  `baseline/`). The rootfs carries only a generic loader (`ocbm-overlay`), a mount point (`/opt/ocbm`) and the stock
-  layout's names into it as symlinks (`/script` → `/opt/ocbm/script`, `/usr/sbin/{ocbmd,btd,carplayd}` →
-  `/opt/ocbm/bin/…`; dangling without an overlay). The two are an aggregate on one flash chip, never linked.
+- **Licence boundary.** This image stays GPL-only and buildable from this recipe and its pinned sources; the complete
+  OCBM set (`baseline/common/shared/ocbm-set`: this repository's Unlicense Rust programs, linking crates under their own
+  licences, and the OCBM scripts) travels as ONE separately built image, the **OCBM overlay** (`tools/ocbm_overlay.sh`,
+  outside `baseline/`; it always packs every part of the set). The rootfs carries only a generic loader
+  (`ocbm-overlay`), a mount point (`/opt/ocbm`) and the stock layout's names into it as symlinks (`/script` →
+  `/opt/ocbm/script`, `/usr/sbin/<program>` → `/opt/ocbm/bin/<program>` for every program of the set, derived by
+  `build.sh` from `ocbm-set`; dangling without an overlay). The two are an aggregate on one flash chip, never linked.
 - **Where.** There is no spare MTD (§1: the six partitions fill the 16 MiB) and the kernel has no loop device
   (`CONFIG_BLK_DEV` off), so a second squashfs could not be mounted from an offset without a kernel change. The
   overlay therefore lives in the **last 0x460000 B of the `rootfs` MTD** (rootfs+0x800000, `board.env`
@@ -641,10 +709,21 @@ app links and initializes it with no manual step.
   the GPL rootfs may grow to 8 MiB, not 12.4.
 - **Format and check.** A 4096-byte text header (`OCBM-OVERLAY 1`, `payload_bytes`, `payload_sha256`, `version`), then
   a gzip'd ustar archive. At boot `ocbm-overlay load` reads the payload from flash into RAM, refuses it unless its
-  sha256 equals the header's, and unpacks it into a 48 MiB tmpfs at `/opt/ocbm` (3.1 MiB for the full set): nothing
+  sha256 equals the header's, and unpacks it into a 48 MiB tmpfs at `/opt/ocbm` (3.1 MiB measured for revision 8's overlay): nothing
   runs from flash, and a half-written, overgrown or damaged overlay is never used (the boot is NCM instead). The
-  archive must hold `bin/ocbmd-launch` (what the relay spawns); its `etc/rc.ocbm` is optional (`start`: once, bounded
-  to 30 s; `service`: the long-running part, run by init).
+  archive must hold `bin/ocbmd-launch` (what the relay spawns) and carries the boot glue `etc/rc.ocbm` (`start`: once,
+  bounded to 30 s; `service`: the long-running part, run by init) beside the complete OCBM set. `tools/ocbm_overlay.sh`
+  always packs `etc/rc.ocbm`; the loader does not require it (without it, `ocbm-overlay start` skips it and
+  `ocbm-overlay service` idles).
+- **Bundle identity** (`etc/BUNDLE`, `etc/MANIFEST`; written by `tools/ocbm_overlay.sh`). `BUNDLE` is `key=value`
+  lines naming the set as a whole: `bundle_format=1`, `commit`, `dirty` (0|1: tracked changes in the tree it was
+  built from), `built`, and `content_id`, the sha256 over the per-file sha256 lines of everything except
+  BUNDLE and MANIFEST. `MANIFEST` is the sha256 of every file, BUNDLE included. `rc.ocbm start` checks the unpacked
+  set against them (`sha256sum -c etc/MANIFEST`, the rootfs BusyBox; MANIFEST minus its BUNDLE line must hash to
+  `content_id`) and writes `ok`, `mixed` or `corrupt` into `/run/ocbm/bundle.state`; ocbmd reads BUNDLE and that
+  word at run time and reports them to the host (HELLO_ACK, MGMT_INFO: `docs/ocbm/00_PROTOCOL.md`, Bundle
+  identity). Informational and never fatal: what gates loading is the payload sha256 above. An overlay without
+  BUNDLE reads as `absent`.
 - **Boot sequence** (rcS, after `persist load`): `usb-mode boot` → the persisted default is not `ncm` →
   `ocbm-overlay start` (verify, unpack, `rc.ocbm start`: a RAM copy of `/etc` bind-mounted over it, because the stock
   scripts and daemons write `/etc/hostapd.conf`, `/etc/carplay/`, `/etc/carplay_peers.bin`; the bond and peer stores
@@ -699,7 +778,9 @@ baseline/
   LICENSE                  GPL-3.0 text (the licence of baseline/ as a whole)
   COPYING-GPL-2.0          GPL-2.0 text (dts/ and the patch diff bodies)
   build.sh                 POSIX sh; --dry-run prints every step; real builds on Linux only
-  common/                  shared with the C2Air baseline
+  keys/ocbm-bench-dev.pub  the public bench SSH key, default AUTHORIZED_KEYS (rootfs + recovery); keys/README.md
+  common/                  shared by both boards
+    initramfs/             recovery: init, reboot, flash-lib.sh, flash-rootfs, usb-update (flash-kernel is per board)
     versions.env           version + sha256 pins (where each came from)
     usb-ids.conf ncm.conf  USB identity, NCM addressing
     busybox/full.fragment  rootfs BusyBox: defconfig + these
@@ -712,9 +793,11 @@ baseline/
     recipes/userspace.sh   musl, BusyBox x2, dropbear, sftp-server, flash_erase, hciup, ocbm-accessory, exfatprogs; radio
                            tools: libnl, iw, wpa_supplicant, ncurses, readline, BlueZ btmgmt/hciconfig/hcitool
     shared/                used by recovery AND rootfs: net-up net-down ocbm-identity ocbm-banner mtd.sh
-                           usb-mount ssh-up persist
+                           usb-mount ssh-up persist; usb-primer (rootfs)
     rootfs/                skeleton: init, etc/{inittab,init.d/rcS,profile,passwd,group,shells,hostname,
-                           mdev.conf}, usr/sbin/{passwd,led,reboot-recovery,usb-mode,ocbm-overlay}
+                           mdev.conf}, etc/baseline/udhcpc.sh (udhcpc event script for wifi-connect),
+                           lib/baseline/radio-lib.sh (shared by the radio scripts: interfaces, wording, mod_load),
+                           usr/sbin/{passwd,led,reboot-recovery,usb-mode,ocbm-overlay,wifi-connect,wifi-scan,bt-scan}
     tools/serve_once.py    host: one-shot raw TCP file server for the helpers' host:port pulls
     tools/selftest.sh      host: regression checks (syntax, dropbear options, usb-mount plans,
                            flash helpers on stand-in MTDs, password hash, stage_kernel self-test, radio
@@ -726,17 +809,19 @@ baseline/
   arm-imx6ul/              CCPA only
     board.env              toolchain prefix, flash facts (0x302fd8/0x303080 note), chip-ID source, UDC
                            match, LEDs, MFi bus/address, radio MMC host
+                           + declarative OCBM_ROLES / MFI_SOURCE / MFI_CHIP / TARGET_TRIPLE (2026-11-02; metadata,
+                           nothing reads them at runtime; selftest.sh only checks MFI_SOURCE)
     kernel/*.fragment      base (strict), base-optional (warn), radio-modules, usb-host,
                            usb-vfat-builtin, exfat-builtin
     dts/                   imx6ull-ccpa-baseline.dts, imx6ull-ccpa-usbhost.dtsi, radio-*.dtsi,
                            stock-usb-reference.dtsi (not built)
     patches/0001-0004      LIVI's board patches, unchanged
-    initramfs/             init, reboot, flash-lib.sh, flash-rootfs, flash-kernel, usb-update
+    initramfs/flash-kernel staged kernel write (recovery)
     rootfs/etc/baseline/board-rcS.sh   LED hooks
-    rootfs/etc/baseline/udhcpc.sh      udhcpc event script for wifi-connect (Wi-Fi interface only, RAM)
-    rootfs/lib/baseline/radio-lib.sh   shared by the radio scripts: interfaces, wording, mod_load
-    rootfs/usr/sbin/       radio (+ radio-up, radio-down links), mfi-probe, wifi-connect, wifi-scan, bt-scan
+    rootfs/usr/sbin/       radio (+ radio-up, radio-down links), mfi-probe
     tools/stage_kernel.py  host: kernel partition image for one unit + dry-run report + --self-test
+  riscv-v821b/             C2Air only: board.env, dts/, kernel/build.sh (board kernel builder), recovery/flash-kernel,
+                           rootfs/ (radio, radio-id, radio.conf), src/bt-attach.c; riscv-v821b/README.md
 ```
 
 ---
@@ -747,7 +832,7 @@ Real builds need a Linux host (the Lima VM): `make gcc ${CROSS_COMPILE}gcc ${CRO
 bzip2 patch bc flex bison perl file awk sed grep mksquashfs depmod` (`build.sh`, the tool check after
 sourcing `board.env`), plus `pkg-config` for mtd-utils and iw/libnl and `tic`/`infocmp` (Debian
 `ncurses-bin`, generate ncurses' built-in terminal entries) for `RADIO_TOOLS=1`. Output goes to
-`TOP=/tmp/ccpa-baseline-build` (the script refuses anything under `~/Documents`, per CLAUDE.md). No
+`TOP=/tmp/ccpa-baseline-build` (the script refuses anything inside the working tree, per CLAUDE.md). No
 toolchain is downloaded by the script. The measured build used a Debian trixie arm64 chroot inside the
 Alpine `ccpa-build` VM (`apt install gcc-arm-linux-gnueabihf make bc bison flex libssl-dev libelf-dev
 squashfs-tools cpio xz-utils bzip2 device-tree-compiler python3 curl file patch perl kmod pkgconf
@@ -763,7 +848,7 @@ sh baseline/build.sh userspace                     # musl, BusyBox full+recovery
                                                    # RADIO_TOOLS: libnl, iw, wpa_supplicant, ncurses, readline, BlueZ tools
 sh baseline/build.sh measure                       # kernels nousb, recovery-usb-vfat, default-nossh, default; cap check
 sh baseline/build.sh kernel                        # the chosen variant, one image per radio DTB
-sh baseline/build.sh [AUTHORIZED_KEYS=~/.ssh/id_ed25519.pub] [ROOT_PASSWORD_HASH='$6$...'] rootfs
+sh baseline/build.sh [AUTHORIZED_KEYS=<your-ssh-public-key.pub>] [ROOT_PASSWORD_HASH='$6$...'] rootfs
 sh baseline/common/tools/selftest.sh               # host regression checks (no device)
 ```
 
@@ -784,7 +869,7 @@ libblkid the recipe does not build (§7).
    dump" must be of the partition AS IT IS NOW: after any install (U-Boot rewrote the head) re-dump it;
    `flash-kernel` refuses a stale staging (exit 4, nothing written).
 3. Write the kernel partition and erase env:
-   - **from our recovery** (revision 1 or 2): `flash-kernel <kernel-part.img|host:port|/mnt/usb/...> <sha256>`
+   - **from our recovery** (any revision): `flash-kernel <kernel-part.img|host:port|/mnt/usb/...> <sha256>`
      (`--dry-run` first if in doubt). `flash-kernel` does NOT clear the bootstate mark: if recovery was entered with
      `reboot-recovery`, run `NO_REBOOT=1 flash-kernel ...`, then `flash_eraseall -q /dev/mtd5`, then `reboot` (without
      `NO_REBOOT=1`, `flash-kernel` reboots by itself and the unit comes back into recovery, §7.0b; if that happens,
@@ -815,12 +900,12 @@ libblkid the recipe does not build (§7).
    B (rootfs), next 0x10000 (customer), last 0x10000 (bootstate) — `flash-rootfs` refuses JFFS2, so this
    is manual — then `flash-kernel --restore mtd1.bin <sha256>`. Or the SPI programmer image.
    **Use only this unit's own backups.** `--restore` skips the head comparison; its remaining image-content guard only
-   checks that the staging area is not erased flash. The tracked `flash_dumps/CCPA_stripped/mtd1.bin` has data there, so
+   checks that the staging area is not erased flash. The tracked `boards/ccpa-imx6ul/stock/mtd1.bin` has data there, so
    another unit's dump can pass it. Whether any raw dump's staged blocks reproduce its head is unverified.
-6. *(A revision-specific procedure that assumes NCM. A unit that boots as the OCBM accessory has no `192.168.50.2`
+6. *(A revision-specific procedure that assumes NCM. A unit that boots as the OCBM accessory has no NCM address
    until it is switched to NCM (`ocbm-host ncm`, which changes the boot default, §2.8) or you use the UART.)*
    **Revision 3 on a unit that runs revision 2: the rootfs only** (the kernel config is unchanged and the
-   41 modules are byte-identical, §7.0, so the revision-2 kernel stayed; the unit has run revision 5's since 2026-10-20/21, §7.0b). `flash-rootfs` exists only in the
+   41 modules are byte-identical, §7.0, so the revision-2 kernel stayed; the unit has run revision 6's since 2026-10-30, §7.0c). `flash-rootfs` exists only in the
    recovery, and the rootfs MTD must not be written from the rootfs it runs, so: (a) into recovery from the
    running rootfs, `ssh root@192.168.50.2 reboot-recovery` (sets the bootstate mark, `reboot`; the next boot
    stays in recovery; WORKED on the IW416 unit 2026-10-20, recovery up in ~30 s, §7.5), or on the UART press Enter within 1 s of "switching in 1 s"
@@ -833,7 +918,7 @@ libblkid the recipe does not build (§7).
    was changed with `passwd` (recovery reads the archived hash). Steps (a)-(d) ran on the IW416 unit 2026-10-20 (`flash-rootfs`
    under `setsid`, rc=0; §7.5).
 7. **The OCBM overlay (revision 8, §2.8)**, after the rootfs: `tools/ocbm_overlay.sh` on the host (outside this recipe)
-   builds the image; on the unit, from the running rootfs in any USB mode, `ocbm-overlay write /tmp/<img> <sha256>`
+   builds the image, always with the complete OCBM set; on the unit, from the running rootfs in any USB mode, `ocbm-overlay write /tmp/<img> <sha256>`
    (UART: `uart_xmodem_send.py` into the rootfs's `rx`, then `head -c <size>` off the XMODEM padding). The next boot
    is OCBM. Without an overlay a revision-8 rootfs boots exactly like revision 7 (NCM).
 
@@ -860,36 +945,134 @@ libblkid the recipe does not build (§7).
 | rescue BusyBox: brctl, vi, awk, sed, grep, xxd, pkill, killall, ... | owner's list + what the scripts call | smaller recovery |
 | full BusyBox 1.36.1 defconfig, minus VT/console tools and tc | 1.38.0 defconfig + MTD/UBI tools, minus only what cannot build/work (PAM, SELinux, NFS/CIFS mount, tc, hwclock); VT tools kept | owner: as many applets as build static |
 | module load order file, no modprobe | `make modules_install` + depmod; `radio` inserts each module after its dependencies from `modules.dep` (B10); BusyBox modprobe only for the kernel's own requests (`kernel.modprobe`); `mdev -d` for sd* only, no modalias rule | radio modules are loaded on demand only; MODPROBE_SMALL tries a module before its dependencies (§1) |
-| livid, its web UI, mfid, btd, accessoryd | none in the image; since revision 8 the separate OCBM overlay brings ocbmd (at boot) and btd/carplayd (on a host app's SUBSCRIBE), §2.8 | owner: none at boot (2026-10-20); OCBM as the boot default (owner, 2026-10-30) |
+| livid, its web UI, mfid, btd, accessoryd | none in the image; since revision 8 the separate OCBM overlay brings the complete OCBM set (ocbmd started at boot; btd/carplayd started on a host app's SUBSCRIBE), §2.8 | owner: none at boot (2026-10-20); OCBM as the boot default (owner, 2026-10-30) |
 | kernel-patches 0005/0006 (mwifiex rate reporting) | not carried | radio is not part of the boot; 0001-0004 carried unchanged |
 | customer MTD: livid settings | persist tar (SSH host key, keys, root's hash) | stable host key and password with a read-only rootfs |
-| allnoconfig, then `scripts/config` enables, then `olddefconfig` (so `PINCTRL_IMX6UL`, `NVMEM_SYSFS`, `ARM_THUMB` arrive through their Kconfig defaults) | all three named in `base.fragment` | our `merge_config.sh -n` feeds the fragment into the allnoconfig pass, which answers every visible prompt not named with n, and `olddefconfig` keeps it (INFERRED from both flows; the review found `imx6ul-pinctrl` in LIVI's shipped Image). Without them: every pinctrl-0 consumer keeps deferring (`drivers/pinctrl/devicetree.c`, MODULES=y; QEMU: gpio-mxc -517, no console), no nvmem file for the chip ID, Thumb userland refused with ENOEXEC (QEMU 2026-10-20). (Corrected 2026-10-20: this row said LIVI's config lacks the three symbols.) |
+| allnoconfig, then `scripts/config` enables, then `olddefconfig` (so `PINCTRL_IMX6UL`, `NVMEM_SYSFS`, `ARM_THUMB` arrive through their Kconfig defaults) | all three named in `base.fragment` | our `merge_config.sh -n` feeds the fragment into the allnoconfig pass, which answers every visible prompt not named with n, and `olddefconfig` keeps it (INFERRED from both flows; the review found `imx6ul-pinctrl` in LIVI's shipped Image). Without them: every pinctrl-0 consumer keeps deferring (`drivers/pinctrl/devicetree.c`, MODULES=y; QEMU: gpio-mxc -517, no console), no nvmem file for the chip ID, Thumb userland refused with ENOEXEC (QEMU 2026-10-20). |
 
 ---
 
 ## 7. OPEN ITEMS / MEASUREMENTS / VERIFICATION
 
-**Artefact map (owner-local, NOT in git; added 2026-10-20).** Build outputs, QEMU logs and test harnesses of the
-2026-10-20 session are under `/Volumes/stuff/virtual-machines/ccpa-baseline-build/20261020/` (point-in-time location,
+**Artefact map (owner-local, NOT in git; added 2026-10-20; `<BUILD_ARCHIVE>` is the owner's local build-archive directory).** Build outputs, QEMU logs and test harnesses of the
+2026-10-20 session are under `<BUILD_ARCHIVE>/20261020/` (point-in-time location,
 check live): `rev2/` (`default`, `default-nossh`, `nousb`, `recovery-usb-vfat`, `logs`), `rev3/` (`default`, `logs`,
 `test-harness`), `rev4/default/` (the rootfs-only image, `rootfs.img` sha256 `cbfd4d39…513d`), `rev5/` (`default` = the
 kernel images, `logs`, `test-harness`). The top-level `default/`, `recovery-usb/`, `recovery-usb-exfat/`, `usb-host/`
-and `logs/` beside them are earlier or variant trial builds and are not mapped to a revision here. What is on the
-unit is only what §7.0c-§7.0f say (rootfs revision 8 `a5435446…96c1` + the OCBM overlay `c416d0e3…f350` at rootfs+0x800000,
-kernel revision 6 written as `5d982485…70ba`, reads `3462874a…7efb` after U-Boot's conversion). (Corrected 2026-10-30: this
-said rootfs revision 4 `cbfd4d39…513d`, kernel revision 5 `35dfb1a5…c871e`, true until the revision-6 flash; then rootfs
-revision 7 `ecdfcd13…bbd6`, true until the revision-8 flash; then overlay `63c36a68…2bef`, true until the §7.0f write.)
-Revision 6 (2026-10-30): `/Volumes/stuff/virtual-machines/ccpa-baseline-build/20261030/rev6/` (the four `.zimg` + `.sha256`,
+and `logs/` beside them are earlier or variant trial builds and are not mapped to a revision here. Unit state as of
+§7.0f: rootfs revision 8 `a5435446…96c1` + the OCBM overlay `c416d0e3…f350` at rootfs+0x800000, kernel revision 6
+written as `5d982485…70ba`, reads `3462874a…7efb` after U-Boot's conversion. The rootfs was since replaced by revision 9
+(§7.0g) and revision 10 (§7.0h), and the overlay by later images (its `airplayd` runs from a cold boot in §7.0g). The
+current unit state is in Status (revision 13, unit overlay rule). Earlier unit states: rootfs revision 4 `cbfd4d39…513d` + kernel revision 5
+`35dfb1a5…c871e` until the revision-6 flash; rootfs revision 7 `ecdfcd13…bbd6` until the revision-8 flash; overlay
+`63c36a68…2bef` until the §7.0f write.
+Revision 6 (2026-10-30): `<BUILD_ARCHIVE>/20261030/rev6/` (the four `.zimg` + `.sha256`,
 `rootfs.img` + `.sha256`, `kernel.config`, `rev5.config`, `ocbm-accessory`, the test-only `usb_f_fs-test-rev5.ko`, `logs/`:
 kernel and rootfs build logs, the full self-test log, the module build log); its kernel is on the unit, its rootfs was
 superseded by revision 7. Revision 7 (2026-10-30): `…/20261030/rev7/` (`rootfs.img` + `.sha256`, `ocbm-accessory`, `logs/`:
 `build7-rootfs.log`, `selftest7full.log`); superseded by revision 8. Revision 8 (2026-10-30): `…/20261030/rev8/` (`rootfs.img`
 + `.sha256` = the flashed `a5435446…`, `build1/` = the superseded `793d2cb4…`, `ocbm-accessory`, `hostapd`, the OCBM overlay
-images `ocbm-overlay-full-20261030T2119Z.img` (on the unit) and `ocbm-overlay-minimal-20261030T2013Z.img` (+ `.sha256`), `logs/`:
+images `ocbm-overlay-full-20261030T2119Z.img` (on the unit) and `ocbm-overlay-minimal-20261030T2013Z.img` (+ `.sha256`; ocbmd
+only: an incomplete install — predates Rule #1; not a supported configuration, never to be written or distributed), `logs/`:
 `build8-rootfs.log`, `selftest8b.log`, `selftest8c.log`, `hostapd.log`, `qemu-rootfs8.log`); on the unit (§7.0e). Overlay
-images are rebuilt by `tools/ocbm_overlay.sh` into `~/.cache/carlink-artifacts/ocbm-overlay/`.
+images are rebuilt by `tools/ocbm_overlay.sh` into `$OCBM_CACHE/carlink-artifacts/ocbm-overlay/`.
 
 > **Paths as of 2026-11-02:** `ccpa/rootfs` is now `boards/ccpa-imx6ul/rootfs`; `ccpa/overlay` is `boards/ccpa-imx6ul/overlay`; `ccpa/<daemon>` (ocbmd, iap2d, carplayd, mfid, aa-bridge, aa-wireless) is `box/<daemon>`; `accessory_init/` is `boards/ccpa-imx6ul/tools/`. The records below (§7.0c-§7.0f) keep the paths they were written with.
+
+### 7.0i Revision 11 (2026-11-30): `/usr/sbin` links for the whole OCBM set; rootfs-only; FLASHED and VERIFIED
+
+**What changed.** `build.sh` derives `OCBM_OVERLAY_LINKS` from the `bin` lines of `common/shared/ocbm-set` (`eccd626`),
+so the image links all seven set programs into `/opt/ocbm/bin`; revisions 8-10 linked `ocbmd`, `btd` and `carplayd`
+only. `/script` stays a link to `/opt/ocbm/script`. Kernel unchanged (revision 6's).
+
+**Build.** `ccpa-build` VM chroot from `git archive HEAD baseline` (`eccd626`) into `/work/src11`, `build.sh
+TOP=/work/build3 JOBS=4 CROSS_COMPILE=arm-linux-gnueabihf- rootfs`, `out/default/release` removed first. `rootfs.img`
+3,862,528 B, sha256 `98399428d31d90b82995e37ab654d9403cc35119b51cd9b7e92a29e8dc205d00`, release `20261130T1225Z`;
+`unsquashfs -lls` shows the seven `/usr/sbin` links. Kept in the VM as `/work/rootfs.rev11.img`; rollback: revision 10
+as `/work/rootfs.rev10.img`.
+
+**Flash (the IW416 unit, serial `OCBM-8db8…`).** Before: `mtd3`'s first 3,862,528 B hashed to revision 10's
+`6125c336…1706`. `reboot-recovery` from the OCBM console (`ocbm-host console`), recovery NCM (`/etc/baseline/recovery`
+present), `scp -O` to `/tmp/rootfs.img`, `flash-rootfs /tmp/rootfs.img <sha256>` → "wrote and verified mtd3",
+bootstate cleared, `reboot`.
+
+**Verified.** Hands-off boot to the OCBM accessory in about 29 s; `/etc/baseline-release` `20261130T1225Z`; `mtd3`
+prefix `98399428…5d00`; the seven `/usr/sbin` links resolve into `/opt/ocbm/bin`; overlay `20261130T1216Z` loaded,
+bundle `732f1565fdee` state `ok`, MANIFEST 22/22; `ocbmd` and the supervisor running.
+
+**Second unit (RTL8822CS, serial `OCBM-5882…`, no UART; OCBM and NCM only).** Before: rootfs revision 8 by stamp
+(`20261030T2035Z`) but not byte-identical to the IW416 unit's (first 3,854,336 B hash `1cc5bf2f…0d9e`), revision 6's
+kernel with the `rtl8822cs` DTB, overlay `20261129T0707Z` (incomplete). Overlay `20261130T1242Z` written from the
+rootfs (`ocbm-overlay write`) and loaded after a reboot (MANIFEST 22/22, state `ok`). The bench key was added with
+`persist add-key` so recovery accepts it over NCM. Then `reboot-recovery` from the OCBM console, `scp -O` and
+`flash-rootfs` over recovery NCM → "wrote and verified mtd3", `reboot`. Verified: hands-off boot to the OCBM accessory in
+about 26 s, release `20261130T1225Z`, `mtd3` prefix `98399428…5d00`, seven `/usr/sbin` links, overlay `20261130T1242Z`
+state `ok`, MANIFEST 22/22, `ocbmd`, the supervisor and `usb-primer` running. On 2026-11-30 both CCPAs carried the same rootfs and
+overlay; the kernel is the same build with each unit's radio DTB. Tested positive from the macOS host app
+(2026-11-30): wireless Android Auto (TLS 1.2, first video frame, channel held 31 s) and wireless CarPlay
+(pair-verify, RECORD, video 30 fps), no BD-address placeholder. Wired was not tested. `CAP_MIC_HOST_ELD` is a per-unit
+opt-in (`/run/persist/ocbm/mic-host-eld`, read by `ocbmd-launch` and `rc.ocbm`); it was set on the IW416 unit only,
+then set here too (`persist save`), so both units now advertise caps `0x1ff`.
+
+**Tested positive (macOS host app, 2026-11-30, overlay `20261130T1216Z`).** Wireless Android Auto: `aa-bridge
+--wireless` launched by the supervisor, CH_IP to the app, protocol 6.2, TLS 1.2, 1280x720@30 declared, first video frame
+at 4 s, about 1,170 frames decoded with 0 slot drops; the session held 89 s until the phone disconnected. Wireless
+CarPlay: pair-verify and RECORD (session established), video 4.7 Mbps at 31 fps, audio stream 102 ended after 648
+frames with 0 drops. Wired CarPlay and wired Android Auto were not tested. Seen in the logs, not failures of these
+runs: `/sys/class/bluetooth/hci0/address` unreadable (iAP2 parameter 17 carries a placeholder BD address); after the
+Android phone left, an `AUTH_FAILED status=0x05` reconnect (stale link key) and an HFP `AT+CLIP` ERROR; `ocbmd` log
+tailer lines for logs that do not exist yet.
+
+### 7.0h Revision 10 (2026-11-30): `usb-primer` IDLE re-prime; rootfs-only; FLASHED and VERIFIED
+
+**What changed.** `common/shared/usb-primer` only (`2724930`): per-box key `IDLE` (default 0 = off). While the UDC is
+configured and ocbmd reports no session (`/tmp/host_present` not 1), the watcher primes again after `IDLE` s, then
+2x/4x/8x `IDLE`, until a session opens or the host is lost. It covers a head unit behind QEMU restarted while macOS
+keeps the link configured: the new guest meets OCBM directly and GM denies it (`isDenyListed 1314/2d00`); a prime
+that lands before the guest's `system_server` is up is denied too, hence the retries. Real head units keep it off.
+Kernel unchanged (revision 6's).
+
+**Build.** `ccpa-build` VM chroot from `git archive HEAD baseline` into `/work/src10`, `build.sh rootfs`,
+`TOP=/work/build3`, `out/default/release` removed first. `rootfs.img` 3,862,528 B, sha256 `6125c336…1706`, release
+`20261130T0920Z`; its `/usr/sbin/usb-primer` is byte-identical to `2724930`'s. Rollback: revision 9 kept in the VM
+as `/work/rootfs.rev9.img`.
+
+**Flash (the IW416 unit, serial `OCBM-8db8…`).** Before: `mtd3`'s first 3,862,528 B hashed to revision 9's
+`e792e147…9153`. QEMU's `ccpa0` usb-host slot removed first (QMP `device_del`; its vendor-ID match would otherwise
+take the recovery NCM gadget), UART `reboot-recovery`, recovery NCM (host 192.168.50.100), `flash-rootfs
+192.168.50.100:5611 <sha256> </dev/null` with `serve_once.py` → "wrote and verified mtd3", bootstate cleared,
+`reboot`, slot re-added (`device_add usb-host,bus=xhci.0,id=ccpa0,vendorid=0x1314`).
+
+**Verified (GM VCUUM-470.3 realk VM, CCPA passed through).** Cold boot: primer at 18 s, OCBM bound at 22 s, app
+session (`/tmp/host_present` 1); `IDLE=20` read from the persist archive. The IDLE path itself was verified before the
+flash with the same script bytes in a RAM overlay: guest framework restart (link kept configured) → "configured 20s
+with no OCBM session; priming again" → admitted → app session, no manual step. Per-box bench setting on this unit:
+`/run/persist/usb-primer.conf` `PRE=3`, `HOLD=2`, `IDLE=20` (`persist save`).
+
+### 7.0g Revision 9 (2026-11-30): GM AAOS 14 admission primer (`usb-primer`); rootfs-only; FLASHED and VERIFIED
+
+**What changed.** `common/shared/usb-primer` (new, also used by the C2Air product root), `net-up` (OCBM mode starts
+`usb-primer watch` instead of binding the UDC), `net-down` (stops it first), `usb-mode status` (shows it), `build.sh`
+(installs it). Rule and design: §2.8 "GM AAOS 14 admission primer" and `docs/host/01_ANDROID_AND_AAOS.md`. The image
+also carries the committed `6c1d114` changes made after revision 8 (`radio`, `hostapd.config`; `hostapd` rebuilt).
+Kernel unchanged (revision 6's).
+
+**Build.** `ccpa-build` VM chroot from `git archive HEAD baseline` (`a397e29`… `d55b0a3`), `build.sh rootfs`,
+`TOP=/work/build3`, the source at `/work/src9/baseline` (HEAD's guard refuses a `TOP` inside the source's parent).
+`out/default/release` removed first so the stamp is new, and the old `hostapd` binary moved aside so the rootfs step
+rebuilt it from the current config. `rootfs.img` 3,862,528 B, sha256 `e792e147…9153`, release `20261130T0602Z`.
+
+**Flash (the IW416 unit, serial `OCBM-8db8…`).** Before: `mtd3`'s first 3,854,336 B hashed to revision 8's
+`a5435446…96c1` (the rollback image, kept in the VM as `/work/rootfs.rev8.img`). UART `reboot-recovery`, recovery NCM
+on the host, `flash-rootfs 192.168.50.100:5611 <sha256> </dev/null` with `serve_once.py` → "wrote and verified mtd3",
+bootstate cleared, `reboot`. The `</dev/null` matters over UART: `flash-rootfs`'s `nc` otherwise reads the console and
+a line typed during the pull truncated it (refused, nothing written).
+
+**Verified (GM VCUUM-470.3 realk VM, CCPA passed through, GM's serial slot first overwritten by an unrelated device).**
+Cold boot of the new rootfs: `usb-primer` bound the primer `1314:2d0a` at 18 s uptime, GM `isMtpDevice → true`, added,
+removed (records `OCBM-8db8bb9d0561`), OCBM `2d00` admitted by `isReconnectedPhoneOrTabletDevice → true`; the OCBM app
+claimed it and the box brought up HCI, btd, hostapd and airplayd. No bench override was needed after a reboot (the
+`PRE=3` setting is only for an OCBM restart in place behind QEMU).
 
 ### 7.0f OCBM overlay `20261031T0111Z` (2026-10-30): wireless liveness; overlay-only; FLASHED and VERIFIED on the IW416 unit
 
@@ -921,14 +1104,17 @@ looping on SDP `Address in use`).
   the bond store atomically and only on a pairing or a forget, and the saver writes only on a content change, so the
   poll adds no writes; the 15 s floor holds a misbehaving writer to the old poll's rate.
 
-**Build and host tests.** `tools/ocbm_overlay.sh --full`: **1,685,594 B, sha256
+**Build and host tests.** `tools/ocbm_overlay.sh --full` (that time's flag, since removed; this overlay held only
+ocbmd, btd, carplayd and the scripts of the day, not the whole of today's `ocbm-set`: an incomplete install — predates
+Rule #1; not a supported configuration): **1,685,594 B, sha256
 `c416d0e3b0c99355e48fef4a001dcef64e11c569e95548fd0339d7c26d7bf350`**, version `full 20261031T0111Z 267853c-dirty
 ocbmd-md5=a02350d0b8eb`, payload 1,681,498 B (26 erase blocks, as before). `sh -n` of the four scripts,
 `pkill_selfmatch_check.py`, a stubbed run of the saver (first change written at once, a second inside the gap held to
 it, unchanged content never, a forget written), `docs_check.py`. No Rust change. Not run: `selftest.sh` (needs the Linux
 build host; nothing under `baseline/` changed).
 
-**RAM trial** (the three scripts swapped into `/opt/ocbm`, supervisor respawned by init) on the box as the stress test
+**RAM trial** (the three scripts swapped into `/opt/ocbm` by hand, supervisor respawned by init: a manual
+owner-directed test in RAM, not an install or update path) on the box as the stress test
 had left it, hci0 DOWN under a running `btd` with CarPlay video running on the GM app: `[sup] wireless stack lost while
 the host is present (hci0 not UP RUNNING under a running btd, 5s) -> restarting it (next retry no sooner than 30s)` →
 `btd` discoverable 1.4 s after the bring-up started → the phone reconnected (RFCOMM, iAP2, WIFI_HANDOFF) → `UP RUNNING
@@ -965,8 +1151,9 @@ the region's untouched last 44 blocks unchanged; mtd5 0xFF.
 **Not done.** B6 (the `bt_mac` placeholder: mainline has no `/sys/class/bluetooth/hci0/address`, so `bt_driver.rs`
 falls back to `02:00:00:00:00:00` and MGMT_INFO's `bt_mac` is empty; HCIGETDEVINFO would fix it, but iOS accepts the
 placeholder and changing the identity risks the bond, so it waits for a session that re-verifies pairing). A fresh
-iPhone pairing; a power-off cold boot. **Rollback:** push `ocbm-overlay-full-20261030T2119Z.img` (rev8 dir or the
-backup dir) and `ocbm-overlay write /tmp/<img> 63c36a68d51d19b09d69133368132b276c3ad254e5f4d9c25a1bd9b585ba2bef`; or
+iPhone pairing; a power-off cold boot. **Rollback** (historical; both overlays lack parts of today's `ocbm-set`, so
+writing either is an incomplete install, only with the owner's direct authorization, and such a unit must not be
+distributed): push `ocbm-overlay-full-20261030T2119Z.img` (rev8 dir or the backup dir) and `ocbm-overlay write /tmp/<img> 63c36a68d51d19b09d69133368132b276c3ad254e5f4d9c25a1bd9b585ba2bef`; or
 `usb-mode default ncm`.
 
 ### 7.0e Revision 8 (2026-10-30): OCBM as the boot default, the OCBM overlay; rootfs-only; FLASHED and VERIFIED on the IW416 unit
@@ -978,7 +1165,8 @@ initialize it automatically for its use case". Design and rationale: §2.8 ("Rev
 `OVERLAY_SIZE` 0x460000); `common/rootfs/usr/sbin/ocbm-overlay` (new: load/start/service/check/write/erase);
 `common/rootfs/usr/sbin/usb-mode` (`default`, `boot`, `watch`, a switch lock); `common/rootfs/etc/init.d/rcS` (OCBM first,
 NCM the fallback; the message through a file); `common/rootfs/etc/inittab` (two respawn entries); `build.sh` (`/opt/ocbm`,
-`/script` and the `/usr/sbin/{ocbmd,btd,carplayd}` links, the 0x800000 size guard, `hostapd` in `RADIO_TOOL_BINS`);
+`/script` and the `/usr/sbin/{ocbmd,btd,carplayd}` links of that revision — `build.sh` now derives one link per program
+from `ocbm-set` —, the 0x800000 size guard, `hostapd` in `RADIO_TOOL_BINS`);
 `common/recipes/userspace.sh` `build_hostapd` + `common/versions.env` (hostapd 2.12, sha256 `f4350256…eabd`, a fresh
 w1.fi fetch matched it) + `common/hostapd/hostapd.config`; `common/ocbm-accessory/ocbm-accessory.c` (the host → device
 pump issues no FunctionFS read before ENABLE and sizes it from that ENABLE's wMaxPacketSize; ep2 `O_NONBLOCK`, which in
@@ -997,15 +1185,17 @@ userspace tree held revision 7's). `rootfs.img` **3,854,336 B, sha256 `a5435446f
 release `20261030T2035Z`; 4,534,272 B below the overlay region. Against revision 7 (`unsquashfs` + `diff -r`): `board.env`,
 `baseline-release`, `rcS`, `inittab`, `usb-mode`, `ocbm-accessory` (66,704 B, `30916a81…ccb6`) differ; new `ocbm-overlay`,
 `hostapd` (596,256 B), `/opt/ocbm`, the `/script` and three `/usr/sbin` links. Host self-test PASS, 157 `ok` lines
-(`selftest8c.log`). Overlay (`tools/ocbm_overlay.sh --full`): **1,683,792 B, sha256
+(`selftest8c.log`). Overlay (`tools/ocbm_overlay.sh --full`, that time's flag, since removed; the content listed next is not the whole
+of today's `ocbm-set`: an incomplete install — predates Rule #1; not a supported configuration): **1,683,792 B, sha256
 `63c36a68d51d19b09d69133368132b276c3ad254e5f4d9c25a1bd9b585ba2bef`**, version `full 20261030T2119Z 267853c-dirty
 ocbmd-md5=a02350d0b8eb`, payload 1,679,696 B, 3,144 KiB unpacked: `ocbmd` (md5 `a02350d0…`), `btd`, `carplayd`,
 `ocbmd-launch`, `rc.ocbm`, the AP templates, `session_supervisor.sh`, `projection_up.sh`, `radio_detect.sh`, `radio_hal.sh`,
-`radio_ap_up.sh`, `MANIFEST`. A `--minimal` image (ocbmd only, 248,847 B, `67859718…2498`) was the Stage-A checkpoint.
+`radio_ap_up.sh`, `MANIFEST`. A `--minimal` image (ocbmd only, 248,847 B, `67859718…2498`) was the Stage-A checkpoint
+(an incomplete install — predates Rule #1; not a supported configuration; the option no longer exists).
 
 **QEMU** (`mcimx6ul-evk`, the revision-3 phram test kernel; the rootfs at the phram MTD, the overlay at +0x800000): the
 overlay loads (sha256 checked, unpacked, `rc.ocbm start`: `/etc` a RAM copy), the radio descriptor reads `RADIO_BACKEND=baseline`,
-the supervisor starts IDLE (full) or `rc.ocbm service` idles (minimal); QEMU has no UDC, so `usb-mode boot` printed "OCBM did
+the supervisor starts IDLE (full) or `rc.ocbm service` idles (minimal: the incomplete Stage-A image above); QEMU has no UDC, so `usb-mode boot` printed "OCBM did
 not come up (… no UDC after 60 s); falling back to NCM" and the NCM fallback failed the same way (`qemu-rootfs8*.log`).
 
 **Before the write.** Flash read back over the UART: mtd3 [0, 3,534,848) `ecdfcd13…bbd6` (revision 7), mtd0 `c60054ca…7bca`,
@@ -1018,8 +1208,9 @@ to the stock jffs2 tail already in `20261019_IW416_ocbm_baseline_pre-livi/mtd2.b
 unit; `flash-rootfs /tmp/rootfs.img <sha256>`: `wrote and verified mtd3`, `bootstate cleared`, rc 0; read back mtd3
 `a5435446…`, mtd0 `c60054ca…` (unchanged), mtd2 `3462874a…` (unchanged), mtd5 0xFF. First boot without an overlay: `rcS: no
 valid OCBM overlay (no overlay header at rootfs+0x800000): NCM` — revision 7's behaviour. Overlays then went in from the
-running rootfs: `rx` + `ocbm-overlay write` (`writing 248847 B … (4 erase blocks)`, `wrote and verified`; the full one 26
-blocks); the squashfs prefix read back unchanged after each. U-Boot (mtd0) was never written; the kernel not touched.
+running rootfs: `rx` + `ocbm-overlay write` (`writing 248847 B … (4 erase blocks)`, `wrote and verified`: the ocbmd-only
+Stage-A image, an incomplete install — predates Rule #1; not a supported configuration; the then-"full" one, also
+incomplete as above, 26 blocks); the squashfs prefix read back unchanged after each. U-Boot (mtd0) was never written; the kernel not touched.
 
 **A defect the hardware found: the first build (`793d2cb4…334e`) hung rcS before the bootstate clear.** rcS read
 `msg=$(usb-mode boot)`, and `usb-mode boot` starts dropbear on 127.0.0.1 with `-E`, which keeps its stdio: dropbear held the
@@ -1040,7 +1231,7 @@ dropbear with stdout on /dev/null, and selftest step 10 checks both. `793d2cb4�
   HOST_PRESENT` → `heartbeat started at 1000ms` → `CT_LOG_CTL on` (ocbmd's lines now reach the app: `ocbmd-launch` logs to
   `/tmp/box.log`). First claim at box uptime ~13 s.
 - **Reboots: 9 hands-off OCBM boots of the flashed rootfs, the last 8 consecutive** (after the escape-hatch NCM boot below;
-  all with a full overlay: `704644a4…` once, then cycles 1-7 on `a45a46ea…` (1-4), `454850d5…` (5), `63c36a68…` (6-7), the
+  all with a "full" overlay of that time, which still lacked parts of today's `ocbm-set` — incomplete, predates Rule #1: `704644a4…` once, then cycles 1-7 on `a45a46ea…` (1-4), `454850d5…` (5), `63c36a68…` (6-7), the
   Stage-B fixes below). Every one: OCBM up, rcS's line, the app linked; every next boot reached the rootfs again (a mark left
   set would have kept it in recovery; mtd5 read 0xFF where checked). From cycle 1 (ocbmd with the `/etc` headroom fix)
   `BOX_HEALTH 0x51 [HCI|btd|rootfs-ok]` 13-16 s after HOST_PRESENT. Evidence (UART captures, app logs) kept locally, not in
@@ -1050,8 +1241,8 @@ dropbear with stdout on /dev/null, and selftest step 10 checks both. `793d2cb4�
   wireless stack (… wifi_ap=0 …)` → `[radio_hal] backend=baseline -> radio up` (`NXP IW416: mwifiex_sdio`, `mlan0 …
   00:50:43:…`, `hci0: UP`) → `BT name=ccpa-fe01` → `btd`: `HCI bring-up OK dev=hci0 name=CarLink-fe01`, SSP Just-Works
   agent, SDP `Wireless iAPv2` + `Hands-Free` + `Headset`, `discoverable as "CarLink-fe01" -- waiting for pairing`, `hci0 UP
-  RUNNING PSCAN ISCAN`. `projection_up.sh` exits 2 ("BOX MISCONFIGURATION — not arming, not escalating": no `iap2d`, by
-  design). The app's own supervisor goes `idle -> armed` and stays. A re-link (`--es run ocbm_link`: CT_STOP + re-SUBSCRIBE):
+  RUNNING PSCAN ISCAN`. `projection_up.sh` exits 2 ("BOX MISCONFIGURATION — not arming, not escalating": no `iap2d` in that
+  overlay — an incomplete install, predates Rule #1; not a supported configuration). The app's own supervisor goes `idle -> armed` and stays. A re-link (`--es run ocbm_link`: CT_STOP + re-SUBSCRIBE):
   teardown `[radio_hal] wifi AP down`, `BT hci0 powered down (attach left in place)`, then `hci0 was only powered down - up and
   responsive, no reset needed`, `btd` again, `BOX_HEALTH 0x53 [HCI|SSP|btd|rootfs-ok]`; MGMT_INFO then carries
   `"wifi_mac":"00:50:43:…","name":"CarLink-fe01","ssp":true,"hci_up":true`.
@@ -1085,15 +1276,18 @@ musl's getopt does not permute, hostapd read `-B` as a config file (`Could not o
 <conf>`.
 
 **What cannot run on this baseline, and why** (also §2.8): wired CarPlay (`iap2d` needs the vendor Android gadget's
-`/dev/android_iap2` and `/sys/class/android_usb`, which mainline has not, and the phone port is a host port); the supervisor's
+`/dev/android_iap2` and `/sys/class/android_usb`, which mainline has not, and the phone port is a host port; the overlay installs
+`iap2d`/`iap_role_switch` all the same, as every OCBM install does, and the path reports itself unsupported at run time;
+overlays built before 2026-11-30 lacked them and were incomplete); the supervisor's
 escalation ladder (inhibited: it recovers wired sessions and its ocbmd restart would race the relay); HFP SCO setup after
 `btd`'s controller reset (`radio_hal.sh sco_on` has no baseline mapping: `no SCO mapping for this unit -- HFP call audio will not
-work`); WPA3 on the box AP. `aa-bridge` is not in the overlay (wired Android Auto needs a host app with an AA head unit).
+work`); WPA3 on the box AP. (`aa-bridge` is in the overlay since 2026-11-30, with the rest of the set; rootfs revisions <= 10 lack its `/usr/sbin`
+link and the supervisor falls back to `/opt/ocbm/bin/aa-bridge`.)
 
 **Not verified.** An iPhone against the baseline (pairing, iAP2 over Bluetooth, the 0x5703 handoff to the vehicle hotspot,
-wireless CarPlay); a real phone's bond across a reboot *(updated 2026-10-30: all but a FRESH pairing measured since, with a
-phone bonded earlier the same day: bond restored at boot, Bluetooth auto-connect, iAP2, the handoff and CarPlay video on the GM
-app, §7.0f)*; MGMT_ENTER_NCM from a host (the GM app has no such verb, no Mac on the
+wireless CarPlay); a real phone's bond across a reboot (all but a FRESH pairing measured later, §7.0f, with a phone
+bonded earlier the same day: bond restored at boot, Bluetooth auto-connect, iAP2, the handoff and CarPlay video on the GM
+app); MGMT_ENTER_NCM from a host (the GM app has no such verb, no Mac on the
 cable; the command it runs, `usb-mode default ncm`, was verified); the relay's first-read fix on a full-speed host (none here);
 `ocbm-overlay erase` on hardware (selftest only); a power-off cold boot (every boot here was `reboot`). Cosmetic: the UART
 banner (`ocbm-banner`, shared with recovery) still prints the NCM address in OCBM mode.
@@ -1136,7 +1330,9 @@ switching in 1 s`, `rcS: NCM usb0 192.168.50.2, ssh/scp/sftp …`; on the unit `
 state=configured`. **The default stays NCM.**
 
 **OCBM over USB from a Mac, the image's own relay (no `OCBM_ACCESSORY_OPTS`).** ocbmd (451,968 B, md5
-`9b10e872…342da`, this tree's build) pushed over the UART (`tools/uart_push.sh`, md5 matched) to `/tmp/ocbm/`; `usb-mode
+`9b10e872…342da`, this tree's build) pushed over the UART (`tools/uart_push.sh`, md5 matched) to `/tmp/ocbm/` (a
+hand-copied ocbmd, a manual owner-directed test: an incomplete install — predates Rule #1; not a supported
+configuration); `usb-mode
 ocbm /tmp/ocbm/ocbmd`: `net-up: ci_hdrc.1 bound as OCBM accessory 0x1314:0x2d00, /dev/usb_accessory -> /dev/pts/0`, relay
 `descriptors written`, `generation 1`, `BIND`, `ENABLE (host configured the device, wMaxPacketSize 512)`, UDC
 `configured`. `target/release/ocbm-host`:
@@ -1179,10 +1375,9 @@ partition, a persisted OCBM-at-boot default, a bench Wi-Fi AP helper. The ocbmd 
 edge on non-high-speed hosts (code reading, not observed): the host → device pump starts before `ENABLE` and sizes each
 read from the last known wMaxPacketSize, so the FIRST read after an `ENABLE` uses the previous value (512 at start); on a
 full-speed host (64-byte packets) a first frame of exactly 64·n ≤ 448 B would wait for the next transfer. Every OCBM host
-so far is high-speed and opens with a HELLO of 22-25 B, so it has not mattered. *(Updated 2026-10-30: all of these are
-addressed in revision 8, §7.0e — ocbmd from the OCBM overlay in the rootfs MTD's last 0x460000 B, OCBM as the persisted
-boot default, `hostapd` + the overlay's AP layer, the ENTER_NCM wording, and the relay's first read, which now waits
-for ENABLE.)*
+so far is high-speed and opens with a HELLO of 22-25 B, so it has not mattered. **Resolved in revision 8 (§7.0e):**
+ocbmd from the OCBM overlay in the rootfs MTD's last 0x460000 B, OCBM as the persisted boot default, `hostapd` + the
+overlay's AP layer, the ENTER_NCM wording, and the relay's first read, which now waits for ENABLE.
 
 ### 7.0c Revision 6 (2026-10-30): OCBM mode — kernel (FunctionFS) + rootfs (ocbm-accessory, usb-mode); built, self-tested, RAM-trialled, FLASHED and the OCBM link PROVEN on the IW416 unit
 
@@ -1224,7 +1419,8 @@ A test-only `usb_f_fs.ko` (36,444 B, sha256 `499c0cc1…27b4`) was built out-of-
 tree (`/work/build3/kbuild/default`, same `.config` and compiler) from `f_fs.c` with its dma-buf import/export paths
 compiled out (that kernel has no `DMA_SHARED_BUFFER`; `logs/build.log`), vermagic `7.2.10 preempt mod_unload ARMv7 p2v8`,
 all 102 undefined symbols present in that kernel's `Module.symvers`. The module, the relay (zig `arm-linux-musleabihf`
-build of the same source), ocbmd and the three scripts were staged in `/tmp/ocbm6` (md5 verified both sides), then:
+build of the same source), ocbmd and the three scripts were staged in `/tmp/ocbm6` (md5 verified both sides; hand-copied
+OCBM parts: an incomplete install — predates Rule #1; not a supported configuration), then:
 `insmod` → `usb_f_fs 28672 0 - Live (O)`, taint O only, no other kernel message; `PATH=/tmp/ocbm6:$PATH usb-mode ocbm
 /tmp/ocbm6/ocbmd` → `net-up: ci_hdrc.1 bound as OCBM accessory 0x1314:0x2d00, /dev/usb_accessory -> /dev/pts/0`,
 relay log `functionfs /run/ocbm/ffs: descriptors written, ep1 (bulk IN) and ep2 (bulk OUT) open`, `BIND`,
@@ -1272,7 +1468,9 @@ the procedure text below (the kernel was written from the running rootfs, not fr
    (1,089,420 B, 96.9 s, 0 retries), `mlan0: AP-ENABLED`, `udhcpd`, a second dropbear on the AP address, the bench key in
    `/run/ssh/authorized_keys`. Note: `ssh-up` (run by `usb-mode ncm`) REWRITES `/run/ssh/authorized_keys` from the image's
    and the persist archive's keys, which drops a key added only in RAM — re-add it, or `persist add-key` it.
-8. ocbmd (451,968 B, this tree's build with `wifi_mac()`) staged in `/tmp` over Wi-Fi; `usb-mode ocbm /tmp/ocbmd`:
+8. ocbmd (451,968 B, this tree's build with `wifi_mac()`) staged in `/tmp` over Wi-Fi (a hand-copied ocbmd: an
+   incomplete install — predates Rule #1; not a supported configuration; the link results below and in the next two
+   paragraphs ran on it); `usb-mode ocbm /tmp/ocbmd`:
    `ci_hdrc.1 bound as OCBM accessory 0x1314:0x2d00, /dev/usb_accessory -> /dev/pts/0`, relay `BIND`, `ENABLE (… wMaxPacketSize
    512)`, UDC `configured` `high-speed`. No test module this time: the FunctionFS function is the flashed kernel's.
 
@@ -1316,19 +1514,17 @@ the list: **CH_CONSOLE** `ocbm-host console`: `[ocbmd] CONSOLE attached (root)`,
 `timeouts=0` (64 B p99 1.13 ms max 10.95; 65536 B p99 45.7 ms); `echo … 60 496` → `37,369,632 bytes, 10.0 Mbps,
 mismatches=0`; relay log: no line beyond BIND/ENABLE; ocbmd `dropped=av:0,lo:0,log:0,input:0`; box load ~2.2. Not run:
 `ocbm-host ncm` (run on revision 7, §7.0d: the box REFUSES it with status 1 and does not reboot — ocbmd reboots only after
-its write of `/script/ncm_only` succeeds, and the read-only squashfs has no `/script`; use `usb-mode ncm`; corrected
-2026-10-30, this said MGMT_ENTER_NCM "reboots the unit"), `bridge` (no NCM netdev in OCBM mode), the A/V modes (no A/V
+its write of `/script/ncm_only` succeeds, and the read-only squashfs has no `/script`; use `usb-mode ncm`), `bridge` (no NCM netdev in OCBM mode), the A/V modes (no A/V
 producers on this baseline). Benign log
 noise: each `usb-mode ncm` produces one ocbmd `open /dev/usb_accessory: No such file` (DISABLE respawns ocbmd a few ms
 before the relay's own SIGTERM unlinks the node).
 
-**Flash procedure (revision 6 = kernel + rootfs; owner's go first; run on 2026-10-30 as recorded above — corrected
-2026-10-30, this heading said "nothing below has run").** A rootfs-only revision (7, §7.0d) is steps 3, 5 and 6.
+**Flash procedure (revision 6 = kernel + rootfs; owner's go first; run on 2026-10-30 as recorded above).** A rootfs-only revision (7, §7.0d) is steps 3, 5 and 6.
 1. Dump the unit's kernel partition twice (`dd if=/dev/mtd2`, identical sha256) and keep it with its `unit_info.txt`
    (never in the repo): it is the rollback image. Its sha256 is NOT the staged image's (`35dfb1a5…c871e` was the value
    WRITTEN in §7.0b): U-Boot's `heweiencrypt` rewrote the head on the first boot, so the partition reads differently
-   afterwards — on 2026-10-30 `f9744897e42a111dab0eea5979aaed00b341f39c001542d6d42bb53bd1ca863b`, both dumps. (Corrected
-   2026-10-30: this step said "expected `35dfb1a5…c871e`"; §1 and §5 step 2 already say re-dump after any install.)
+   afterwards — on 2026-10-30 `f9744897e42a111dab0eea5979aaed00b341f39c001542d6d42bb53bd1ca863b`, both dumps. Re-dump
+   after any install (§1, §5 step 2).
 2. Host: `python3 -I arm-imx6ul/tools/stage_kernel.py --mtd0 <mtd0 dump> --mtd1 <that dump> --zimage
    .../rev6/ccpa-baseline-iw416.zimg --unit-info <unit_info.txt> --out kernel-part-rev6.img` (expect the
    `746ce8a0…0d6` image, head unchanged, a `differing regions` plan); note the printed sha256.
@@ -1349,7 +1545,9 @@ before the relay's own SIGTERM unlinks the node).
 7. Rollback: kernel `flash-kernel --restore <step-1 dump> <its sha256>` from recovery (env erase + reboot as in §5), rootfs
    `flash-rootfs` of revision 4's image (`…/20261020/rev4/default/rootfs.img`, `cbfd4d39…513d`).
 
-**First OCBM test after the flash** (the unit on a Mac's USB, or any libusb host): `scp -O
+**First OCBM test after the flash** (historical, revision 6: a hand-copied ocbmd is an incomplete install — predates
+Rule #1; not a supported configuration, and today only a manual step with the owner's direct authorization; OCBM is
+installed as the complete overlay, §5 step 7) (the unit on a Mac's USB, or any libusb host): `scp -O
 target/armv7-unknown-linux-musleabihf/release/ocbmd root@192.168.50.2:/tmp/` → over the UART or Wi-Fi (the NCM
 session will drop) `usb-mode ocbm /tmp/ocbmd` → on the Mac `ocbm-host hello` (HELLO → HELLO_ACK and the clock push:
 `date` on the unit leaves 1970), `ocbm-host echo 1314 2d00 3 496` (512-byte frames: the ZLP path), `ocbm-host rtt 1314
@@ -1361,7 +1559,8 @@ reaching the wire (f_fs zero-length request); `device 1314 not found` → the ho
 **Open after revision 6.** A bench Wi-Fi AP in the image or at least a `wifi-ap` helper (today: the 2026-10-30 RAM procedure above); the
 radio app's hotspot gate (it refuses to link until credentials are saved; `--es ssid/--es pass` for one run). A persisted OCBM-at-boot default (a `usb-mode` file in the persist archive, applied by rcS
 AFTER NCM + SSH have cleared the bootstate mark — never instead of them: an OCBM-only boot would otherwise keep the unit
-in recovery); ocbmd in the image or on a data partition (today staged in `/tmp` each boot); the stale OCBM claims in
+in recovery); ocbmd in the image or on a data partition (then hand-staged in `/tmp` each boot, an incomplete install; resolved by
+the complete OCBM overlay, revision 8); the stale OCBM claims in
 other documents (fixed 2026-10-30 where found: `docs/ops/00_BUILD_AND_DEPLOY.md`, `docs/ops/04_OPEN_ITEMS.md`,
 `docs/wireless/01_BT_AND_RADIO.md`, `CLAUDE.md`; the corrections ledger is historical by its own header and was not
 appended to).
@@ -1389,7 +1588,7 @@ file mtimes and release stamp changed, and the version object): XZ noise (§7). 
 `usb@2184000` `vbus-supply` → it. QEMU `mcimx6ul-evk`, `-iw416` image: recovery shell reached in 2.3 s;
 `/sys/class/regulator`: `usb_otg1_vbus enabled` (bound to `reg-fixed-voltage`), `wlan disabled`; ci_hdrc.0
 EHCI host started; `flash-rootfs`/`flash-kernel --dry-run` usage paths as in revision 3. Copies, logs and
-the harness: `/Volumes/stuff/virtual-machines/ccpa-baseline-build/20261020/rev5/`.
+the harness: `<BUILD_ARCHIVE>/20261020/rev5/`.
 
 **Flashed and verified on the IW416 unit (2026-10-20/21).** Before the flash (revision-2 kernel, revision-4
 rootfs): driving GPIO1_IO07 high by sysfs made the female port enumerate a FAT32 stick (sda1); GPIO1_IO06 did
@@ -1421,7 +1620,7 @@ Rev 4 = rev 3 sources at ccpa_custom `9dc14d8`; the only difference is `bt-scan`
 Built in the `ccpa-build` VM Debian chroot, `build.sh rootfs` only (`TOP=/work/build3`); the kernel was not
 rebuilt or reflashed (the kernel partition kept revision 2's image until revision 5). `rootfs.img` 3,506,176 B (same size as
 revision 3; 9,469,952 B free), sha256 `cbfd4d3943a1352ff2ef279f4800ed5efb2def933a2d1f884f425fd4705e513d`; the image's
-`usr/sbin/bt-scan` equals the tree file. Copy: `/Volumes/stuff/virtual-machines/ccpa-baseline-build/20261020/rev4/default/rootfs.img`.
+`usr/sbin/bt-scan` equals the tree file. Copy: `<BUILD_ARCHIVE>/20261020/rev4/default/rootfs.img`.
 Flashed on the IW416 unit from recovery (`reboot-recovery`, `scp -O` to `/tmp`, `flash-rootfs`: wrote and
 verified mtd3, bootstate cleared, rc=0; reboot): the unit returned at its NCM address with the new
 `/etc/baseline-release`. Hardware: `radio up` then `bt-scan` reported that LE was off (settings "powered
@@ -1436,7 +1635,7 @@ Built from a clean `$TOP` (`/work/build3` in the Debian chroot of the `ccpa-buil
 tarballs copied in, the new ones fetched by `build.sh fetch`, every sha256 checked), gcc 14.2.0
 `arm-linux-gnueabihf-`, `JOBS=4`: `fetch userspace`, then `kernel rootfs`; the `rootfs` step was re-run
 twice after script edits (the image below is the last); `measure` was not re-run (kernel config
-unchanged). Images, logs, test harness: `/Volumes/stuff/virtual-machines/ccpa-baseline-build/20261020/rev3/`.
+unchanged). Images, logs, test harness: `<BUILD_ARCHIVE>/20261020/rev3/`.
 
 | | revision 2 | revision 3 |
 |---|---:|---:|
@@ -1528,7 +1727,7 @@ MEASURED 2026-10-20, revision 2 (clean build from an empty `$TOP` except the pin
 7.2.10 + patches 0001-0004, gcc 14.2.0 `arm-linux-gnueabihf-`, `RADIO_MODULES=1 RADIO_FW=1`:
 `fetch userspace measure kernel rootfs`, run time and `JOBS` unrecorded; the rootfs was rebuilt from the final
 tree after two comment/style fixes in `radio` (the rootfs tests below ran on that final image); build logs, images and test logs in
-`/Volumes/stuff/virtual-machines/ccpa-baseline-build/20261020/rev2/`):
+`<BUILD_ARCHIVE>/20261020/rev2/`):
 
 | Kernel image (zImage + appended DTB, cap 0x302fd8 = 3,157,976 B) | zImage | DTB | total | spare |
 |---|---:|---:|---:|---:|
@@ -1674,8 +1873,7 @@ IW416 unit's stock `mtd0.bin`/`mtd1.bin` refusing an image 1 B over the cap) are
 | — | `AUTHORIZED_KEYS` required | optional (password login) | build |
 | — | `radio-iw416.dtsi` called mwifiex `driver_mode=2` "uap0 next to the station" | 2 = uAP only, 0x3 = AP + station (mwifiex `main.c`) | — |
 
-OPEN (hardware; corrected 2026-10-20: this list said nothing had run on the board. What revision 2 has
-proven there is in §7.4, revision 3 in §7.5; the rest stays here; revision 3 updates inline):
+OPEN (hardware; what revision 2 proved on the board is in §7.4, revision 3 in §7.5; revision 3 updates inline):
 - revision 3 on the IW416 unit (flashed 2026-10-20, §7.5). DONE there: `radio up` with 0 `Unknown symbol`
   lines (B10), the B11 wording, `wifi-scan`, Bluetooth discovery after `btmgmt le on`, `mfi-probe`, `radio
   down`. Still OPEN: `wifi-connect <ssid> <psk>` against a WPA2-PSK network (and an open one), the DHCP lease,
@@ -1690,11 +1888,10 @@ proven there is in §7.4, revision 3 in §7.5; the rest stays here; revision 3 u
   UART-Enter window into recovery (`arm-imx6ul/initramfs/init:56-63`). (`reboot-recovery` from the rootfs
   WORKED 2026-10-20, §7.5.)
 - `radio`'s `driver_mode` fix (§2.5: `mwifiex driver_mode=<n>` before `mwifiex_sdio`): in the revision-3
-  image (B14), on the unit since 2026-10-20 (§7.5); AP mode itself is UNVERIFIED (no `hostapd`, wpa_supplicant without AP mode);
+  image (B14), on the unit since 2026-10-20 (§7.5); AP mode through `MWIFIEX_DRIVER_MODE` is UNVERIFIED (wpa_supplicant without AP mode; the box AP uses `hostapd` since revision 8);
 - female port (usbotg1): its real current limit (UNMEASURED; design ASSUMPTION, owner-stated: 5 V, 100-500 mA, §7.0b), and mainline chipidea host behaviour beyond enumeration and FAT32 auto-mount; the
   VBUS enable is GPIO1_IO07 (MEASURED 2026-10-20, §1; in the DT since revision 5, VERIFIED on the unit, §7.0b);
-  (corrected 2026-10-20: this item asked whether VBUS is switched at all);
-- whether the radio module really is unpowered with `reg_wlan` off on every SKU (polarity from LIVI and
+- whether the radio module is unpowered with `reg_wlan` off on every SKU (polarity from LIVI and
   the stock DTB; the claim that it powers the module comes from LIVI's comment; on the IW416 unit `radio
   down` left no SDIO card, which shows the card gone, not the rail at 0 V), and the `radio` steps on
   RTL8822CS/BS (IW416 power, SDIO, drivers, firmware and `hci0` UP VERIFIED 2026-10-20, §7.4);
@@ -1702,8 +1899,8 @@ proven there is in §7.4, revision 3 in §7.5; the rest stays here; revision 3 u
   BusyBox MODPROBE_SMALL (§1), fixed in revision 3 (B10), verified in QEMU and **on the unit (0 lines, §7.5)**;
   (b) `radio up`'s `mlan0 up` against `radio status`'s operstate `down`: reworded (B11), **verified on the
   unit** (§7.5); (c) the tooling gap: owner decision 2026-10-20, station Wi-Fi and Bluetooth CLI tools added
-  (§2.5), scan and discovery verified on the unit; AP mode and pairing still have none (no `hostapd`, no
-  agent);
+  (§2.5), scan and discovery verified on the unit; at revision 3, AP mode and pairing had none (no `hostapd`, no
+  agent; `hostapd` is in the image since revision 8);
 - (Closed in revision 3, B12: `stage_kernel.py` checks the update env's second CRC32.) Still open:
   `flash-kernel`'s staged-head probe at 0x302fd8 is a probe, not a check of the staged head (§1), and no
   0x303080 unit has been tested;
@@ -1728,7 +1925,7 @@ Observed on the unit (record with every hash: CPC200-CCPA_resources
 - first rootfs boot: `persist load` found no baseline archive in `mtd4`, `ssh-up` made a host key and saved
   the archive there (`common/shared/ssh-up:61`), overwriting whatever `mtd4` held (prior contents unknown:
   `mtd4` was never dumped); the save was read back on the later revision-3 boot (`persist: loaded from
-  mtd4`, §7.5; updated 2026-10-20, this said "not read back");
+  mtd4`, §7.5);
 - `radio up` / `radio down` on the IW416 (record `2026-10-20_baseline_rev2_radio_iw416.md`, next to the
   record above): `reg_wlan` on, SDIO `0x02df:0x9159`, `mwifiex_sdio` (`phy0`, `mlan0` admin-up, operstate
   down, no association tried), `btnxpuart` ("FW already running", `hci0` UP with a BD address); `radio
@@ -1805,10 +2002,9 @@ the next boot in recovery once; `persist save` overwrites LIVI's `customer` data
 read-write and pulled without `usb-mount -u` is left with its FAT dirty bit set; the dev default password
 admits anyone on the USB link until it is changed.
 
-Project rule note: CLAUDE.md (updated 2026-10-20, owner decision) now says the HAB-signed U-Boot is
-never modified or written, while the kernel is replaceable: this baseline replaces the **kernel** by
-the vendor U-Boot's own staging mechanism, as LIVI does; U-Boot itself is never written (only its
-64 KB env block is erased).
+Project rule (CLAUDE.md, owner decision 2026-10-20): the HAB-signed U-Boot is never modified or written; the
+kernel is replaceable. This baseline replaces the **kernel** through the vendor U-Boot's own staging mechanism, as
+LIVI does; U-Boot itself is never written (only its 64 KB env block is erased).
 
 ### 7.6 Live probe 2026-10-28 (connected CCPA, baseline image rootfs boot)
 
@@ -1822,7 +2018,7 @@ except where a source file is named.
 | Device tree | model `CPC200-CCPA vanilla baseline (i.MX6ULL)`, compatible `fsl,imx6ull` (matches `arm-imx6ul/dts/imx6ull-ccpa-baseline.dts`) |
 | CPU | `/proc/cpuinfo`: `Freescale i.MX6 Ultralite`, Cortex-A7 |
 | SoC identity | soc0 `soc_id` = i.MX6ULZ, revision 1.1; kernel log `CPU identified as i.MX6UL` |
-| RAM | MemTotal 124,600 kB |
+| RAM | MemTotal 124,600 kB (this table's kernel); 124,552 kB on the revision-6 kernel (IW416 unit, 2026-11-30) |
 | Flash | `mx25l12805d`, JEDEC id c22018, 16 MiB |
 | MTD | six partitions: uboot 0x30000, env 0x10000, kernel 0x340000, rootfs 0xc60000, customer 0x10000, bootstate 0x10000 (matches the DTS) |
 | USB gadget | 1314:1520 NCM, UDC `ci_hdrc.1`, state configured |
@@ -1832,9 +2028,8 @@ except where a source file is named.
 | `radio down` | left the Bluetooth core modules loaded. The `MODS` unload list in `arm-imx6ul/rootfs/usr/sbin/radio` was extended in ccpa_custom commit `bd78cef` (adds `rfcomm bluetooth ecdh_generic ecc`); UNTESTED on hardware |
 | Other | no debugfs in the kernel |
 
-Open: the SoC label (i.MX6UL, i.MX6ULL or i.MX6ULZ) stays undecided until the DIGPROG register is read;
-the unit's NCM link dropped before the read. The labels reported above differ: `soc_id` i.MX6ULZ,
-kernel message i.MX6UL, DT compatible i.MX6ULL, cpuinfo "Ultralite".
+SoC label: the runtime reports more than one, so all are recorded: `soc_id` i.MX6ULZ (revision 1.1), kernel
+message i.MX6UL, cpuinfo "Freescale i.MX6 Ultralite". (`fsl,imx6ull` is this project's device tree, not a detection.)
 
 ---
 

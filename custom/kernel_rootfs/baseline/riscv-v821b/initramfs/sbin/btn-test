@@ -1,0 +1,56 @@
+#!/bin/sh
+# btn-test [N] [SECS]: decode N input events (default 4 = one press and release: key 1, SYN, key 0, SYN) from the
+# hidden service button, /dev/input/event0 (gpio-keys-polled, PC16, BTN_0); gives up after SECS (default 30).
+# Record: 16 bytes, little-endian: sec u32, usec u32, type u16, code u16, value s32. rv32 has no CONFIG_COMPAT, so
+# evdev's input_event_size() is the kernel's struct input_event (uapi linux/input.h: __kernel_ulong_t time fields,
+# 32-bit here). evdev_read: 1-15 bytes -> EINVAL; more -> the whole queued records that fit (at least one, blocks).
+# Live 2026-10-20 (iter17): `dd bs=24 count=4` = 4 reads of 16 B. iter4-17 decoded 24-byte records (a userspace
+# struct timeval with 64-bit time_t, never the kernel's layout), i.e. misaligned fields.
+# `hexdump -C` on the node gets EINVAL for another reason: musl's fread of hexdump's 16-byte block is readv(15 B,
+# stdio buffer); evdev has no read_iter, the kernel calls .read per segment, and 15 B is below one record.
+# A background `dd bs=16` copies the device into a file; only whole 16-byte records of that file are decoded, so a
+# short or split read (FIFO, partial record) only delays a record. Deadline inside; the reader is killed on exit,
+# SIGTERM and SIGINT, so `timeout N btn-test` (BusyBox timeout signals this shell only) leaves no dd behind.
+# The button is a plain input event: nothing in this image binds it to LEDs or any action (owner's rule).
+# BTN_DEV=path stands in for the device (tools-smoke fixture: a file or a FIFO).
+N=${1:-4}; SECS=${2:-30}; D=${BTN_DEV:-/dev/input/event0}; F=/tmp/btn-test.$$; R=16; i=0
+[ -e "$D" ] || { echo "no $D (gpio-keys did not register: dmesg | grep -i gpio-keys)"; exit 1; }
+: > $F
+dd if="$D" bs=$R of=$F 2>/dev/null &
+DD=$!
+cleanup() { kill $DD 2>/dev/null; wait $DD 2>/dev/null; rm -f $F; }
+trap 'cleanup; echo "btn-test: interrupted after $i events"; exit 130' INT TERM
+# reader running: exists and not a zombie (kill -0 also succeeds on an exited, unreaped dd)
+alive() { local s; s=$(cat /proc/$DD/stat 2>/dev/null) || return 1; set -- ${s##*") "}; [ -n "$1" ] && [ "$1" != Z ]; }
+echo "== $(cat /sys/class/input/${D##*/}/device/name 2>/dev/null) on $D; press the button (waiting for $N events or $SECS s; reader pid $DD)"
+ticks=0; psec=
+while :; do
+    up=0; alive && up=1   # before the size: a reader seen gone has written all it ever will
+    sz=$(wc -c < $F); n=$((sz / R - i)); [ $n -gt $((N - i)) ] && n=$((N - i))
+    [ $n -gt 0 ] && set -- $(dd if=$F bs=$R skip=$i count=$n 2>/dev/null | hexdump -ve '1/4 "%u " 1/4 "%u " 1/4 "%u " 1/4 "%d\n"') || set --
+    while [ $# -ge 4 ]; do
+        sec=$1; usec=$2; type=$(($3 & 0xffff)); code=$(($3 >> 16)); val=$4; shift 4; i=$((i + 1))
+        case $type in
+        1)  k="code $code"; [ $code -eq 256 ] && k=BTN_0; h=
+            case $val in
+            1) s=pressed; psec=$sec; pusec=$usec ;;
+            0) s=released
+               [ -n "$psec" ] && { d=$(((sec - psec) * 1000000 + usec - pusec + 500)); h=$(printf ', held %d.%03d s' $((d / 1000000)) $((d % 1000000 / 1000))); psec=; } ;;
+            2) s=repeat ;;
+            *) s="value $val" ;;
+            esac
+            name="EV_KEY $k $s (code $code value $val)$h" ;;
+        0)  case $code in 0) name=EV_SYN ;; 3) name="EV_SYN SYN_DROPPED (events lost)" ;; *) name="EV_SYN code $code" ;; esac ;;
+        *)  name="type $type code $code value $val" ;;
+        esac
+        printf 't=%u.%06u %s\n' $sec $usec "$name"
+    done
+    [ $i -ge $N ] && break
+    [ $up = 1 ] || { echo "reader ended after $i of $N events (end of input or device gone)$( [ $((sz % R)) -ne 0 ] && echo "; $((sz % R)) B left over, not a whole $R-byte record")"; break; }
+    [ $ticks -ge $((SECS * 5)) ] && { echo "timeout: $i of $N events in $SECS s"; break; }
+    usleep 200000; ticks=$((ticks + 1))
+done
+cleanup
+trap - INT TERM
+echo "expected per press: EV_KEY BTN_0 pressed, EV_SYN; on release EV_KEY BTN_0 released, EV_SYN"
+[ $i -ge $N ]

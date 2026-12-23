@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: GPL-2.0
+// Derived from f-io/LIVI scripts/livi-link/riscv/v821b/sun300i-v821b-livi-link.dts
+// (https://github.com/f-io/LIVI; project GPL-3.0-or-later, upstream SPDX tag GPL-2.0 kept), read at 9.4.0.
+// Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
+// Modified 2026-10-17 to 2026-10-28: the C2Air board description; the changes are stated below.
+/*
+ * Carlinkit C2Air: Allwinner V821B (one Andes rv32imafdc core), 64 MiB DDR2, 16 MiB XT25F128F SPI NOR,
+ * AIC8800D80 on SDIO (Wi-Fi) + UART1 (BT), MFi 3.0 coprocessor on TWI1, WS2812-type LED chain on
+ * SPI1 MOSI, USB-C device port, one hidden service button.
+ *
+ * Every value cites docs/hardware.md (section numbers) or the f-io livi-link DTS it was taken from;
+ * UNVERIFIED marks what no file proves and docs/kernel.md lists the live check for each.
+ * SoC nodes live in sun300i-v821b.dtsi (f-io) extended by patches-ours/0002 (uart0, uart1, watchdog,
+ * dma).  The vendor U-Boot loads this DTB from the boot image next to the kernel (hardware.md 1).
+ */
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include "sun300i-v821b.dtsi"
+
+/ {
+	model = "Carlinkit C2Air (Allwinner V821B)";
+	compatible = "carlinkit,c2air", "allwinner,sun300i-v821b";
+
+	aliases {
+		serial0 = &uart0;	/* ttyS0: 3-pad console, PL4 TX / PL5 RX, 115200 (hardware.md 3) */
+		serial1 = &uart1;	/* ttyS1: AIC8800D80 BT, H4 500000 8N1 RTS/CTS (hardware.md 4) */
+		i2c1 = &i2c1;		/* /dev/i2c-1: MFi coprocessor at 0x10/0x11 (hardware.md 6) */
+		spi1 = &spi1;		/* /dev/spidev1.0: LED chain data on PD13 (hardware.md 7A) */
+	};
+
+	chosen {
+		/* bootargs come from CONFIG_CMDLINE (CMDLINE_FORCE): the U-Boot env bootargs are ignored */
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@80000000 {
+		/* KDTB:164-168; the kernel sees 65532K (hardware.md 1) */
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x4000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/*
+		 * The vendor OpenSBI runs here and PMP-guards it (a store faults); boot0's efuse copy
+		 * (0x80ffff00, KDTB:169-187) sits at its end. From the f-io DTS.
+		 */
+		opensbi@80fc0000 {
+			reg = <0x0 0x80fc0000 0x0 0x40000>;
+			no-map;
+		};
+
+		/*
+		 * Persistent log (pstore/ramoops), 192 KiB right below the OpenSBI reservation: console 64 KiB
+		 * (kernel console mirror), pmsg 64 KiB (/dev/pmsg0, userspace lines), two 32 KiB dmesg/oops
+		 * records. Survives a soft recovery (usb-renum, daemon restarts) by construction. Across a
+		 * watchdog/warm reset it survives only if boot0's DRAM re-init and U-Boot leave this range alone:
+		 * proven live in iter5, iter11 and iter12 (watchdog resets keep the region: a pmsg marker and
+		 * the console record, a symbolized panic record, 0 runs of 0xFF unbuffered; the boot chain
+		 * writes the Image at 0x80000000, the DTB at 0x80900000, the boot image copy at 0x82000000).
+		 * docs/kernel.md 4e, live test in section 8 (pmsg marker, reset, /sys/fs/pstore).
+		 */
+		ramoops: ramoops@80f90000 {
+			compatible = "ramoops";
+			reg = <0x0 0x80f90000 0x0 0x30000>;
+			record-size = <0x8000>;
+			console-size = <0x10000>;
+			pmsg-size = <0x10000>;
+			/*
+			 * mem-type 1 = unbuffered. rv32 has no page attribute for it, so patches-ours/0013
+			 * maps the zones through the SoC's bit-32 uncached DRAM alias (the coherent-DMA
+			 * path): a record written seconds before a watchdog reset is in DRAM, not dirty
+			 * in the write-back cache (iter11: 0xFF runs in dmesg-ramoops-0). kernel.md 4e.
+			 * c2air-v821b-pstore-cached.dts (PSTORE_CACHED=1) drops it for an A/B.
+			 */
+			mem-type = <1>;
+		};
+	};
+
+	/* AIC8800D80 module enable, PD11 = stock wifi_en_gpio (hardware.md 5); high before the SDIO scan */
+	reg_wlan: regulator-wlan {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&pio 3 11 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <200000>;
+	};
+
+	/* PD17 = stock wifi_en2_gpio, chip reset (hardware.md 5; also the dead mdio reset, 9) */
+	wlan_pwrseq: wlan-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&pio 3 17 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <100>;
+	};
+
+	/*
+	 * I/O rail of the pin banks and the SPI NOR. The sunxi pin driver asks for a vcc-pX supply per bank
+	 * on the first pin request (dummy regulator + warning without one) and spi-nor asks for "vcc".
+	 * Always on, no control pin (stock DT: no regulator for any of them, KDTB). The 3.3 V figure is
+	 * UNVERIFIED (not measured; nothing consumes it: the f-io pin driver has no io_bias_cfg_variant, so
+	 * no register is programmed from it). Live check: DMM on the XT25F128F VCC pin.
+	 */
+	reg_vcc3v3: regulator-vcc3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/*
+	 * Hidden service button, PC16, pressed = low, pull-up (hardware.md 9, KDTB:854 ly-gpio-input: gpio_in,
+	 * pull 1; sysfs key_status). Polled: the f-io pin driver carries no GPIO interrupt function.
+	 * /dev/input/event0, BTN_0.
+	 *
+	 * No pinctrl state here: the sunxi pinmux is strict (pinctrl-sunxi.c sunxi_pmx_ops.strict), so a pin
+	 * muxed by a pinctrl-0 state cannot also be requested as a GPIO (iter1: "pin PC16 already requested
+	 * by gpio-keys; cannot claim for 42000000.pinctrl:80", button dead). The pull-up comes through the
+	 * GPIO flag instead: gpiolib turns GPIO_PULL_UP into PIN_CONFIG_BIAS_PULL_UP via the chip's
+	 * set_config (= gpiochip_generic_config in pinctrl-sunxi.c), which programs the same pull register.
+	 * The GPADC "key" ranges in the U-Boot env are the loader's ADC-key check; stock Linux reads this
+	 * button as the PC16 GPIO (ly_dev key_gpio), so no GPADC path exists for Linux (hardware.md 9).
+	 */
+	gpio-keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <50>;
+
+		button-service {
+			label = "service";
+			linux,code = <BTN_0>;
+			gpios = <&pio 2 16 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+			debounce-interval = <20>;
+		};
+	};
+};
+
+&pio {
+	/*
+	 * Line names for gpioinfo: index = bank * 32 + pin (bank A 0, C 2, D 3; B does not exist).
+	 * Roles from hardware.md 10 and 7; the matrix/discrete LED pins are not proven populated.
+	 */
+	gpio-line-names =
+		/* PA0-PA31 */
+		"", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+		"", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+		/* PB (absent) */
+		"", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+		"", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+		/* PC0-PC31 */
+		"stock-led_gpio2", "stock-led_gpio1", "stock-led_gpio0", "", "", "",
+		"spif-cs", "spif-wp", "spif", "spif", "spif-hold", "spif", "", "", "", "",
+		"service-button", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+		/* PD0-PD19 */
+		"", "sdc1", "sdc1", "sdc1", "sdc1", "sdc1", "sdc1",
+		"uart1", "uart1", "uart1", "uart1", "wlan-en", "",
+		"led-chain-din", "stock-matrix-stb", "stock-matrix-clk", "stock-matrix-dio",
+		"wlan-reset", "twi1-pd18", "twi1-pd19";
+
+	/* bank I/O supplies (see reg_vcc3v3): banks C and D are the only ones with requested pins */
+	vcc-pc-supply = <&reg_vcc3v3>;
+	vcc-pd-supply = <&reg_vcc3v3>;
+
+	/* PD7-PD10, function uart1 = mux 6 (KDTB uart1_pins_default; FIO-PIN). TX/RX/RTS/CTS order UNVERIFIED */
+	uart1_pd_pins: uart1-pd-pins {
+		pins = "PD7", "PD8", "PD9", "PD10";
+		function = "uart1";
+	};
+};
+
+/* 3-pad console. PL4/PL5 are bank L (R_PIO, 0x42000540) which Linux does not drive: U-Boot leaves them
+ * muxed to uart0 (its own console, hardware.md 3). UNVERIFIED that the kernel never needs to re-mux them. */
+&uart0 {
+	status = "okay";
+};
+
+/* AIC8800D80 BT, H4 at 500000 with RTS/CTS; no enable/reset line of its own (hardware.md 4) */
+&uart1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart1_pd_pins>;
+	uart-has-rtscts;
+	status = "okay";
+};
+
+/*
+ * DMA controller: stays disabled here (dtsi default). The sun6i-dma driver works on this IP (H6/D1
+ * configuration, docs/kernel.md "DMA") but iter2 found a mainline handler bug for controllers with
+ * fewer than eight channels (patches-ours/0004); until a live run proves the fixed driver, spi1 runs
+ * PIO and the DMA wiring lives in c2air-v821b-dma.dts (build.sh DMA=1), off by default.
+ */
+
+/* LED chain: WS2812-type, GRB 24 bit, one SPI byte per bit (1 -> 0xE0, 0 -> 0x80) at 3 MHz, mode 0,
+ * data on PD13 only (hardware.md 7A). Driven from userspace through spidev (ledset), PIO (the 64-byte
+ * FIFO refills from the TX-ready IRQ; a 3-LED frame is 232 B). Chain length: 3 LEDs, owner-confirmed
+ * 2026-10-18 (all three lit dim green at the iter2 boot). No dmas here: see c2air-v821b-dma.dts. */
+&spi1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi1_pd13_pin>;
+	status = "okay";
+
+	led@0 {
+		compatible = "carlinkit,c2air-led";
+		reg = <0>;
+		spi-max-frequency = <3000000>;
+	};
+};
+
+&spif {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <100000000>;
+		spi-rx-bus-width = <4>;
+		spi-tx-bus-width = <4>;
+		vcc-supply = <&reg_vcc3v3>;	/* spi-nor core: devm_regulator_get_enable(dev, "vcc") */
+
+		/*
+		 * The CCPA baseline's MTD names and numbering (baseline/README.md §2.8, docs/boards/05_C2AIR_BASELINE.md):
+		 * mtd0 uboot, mtd1 env, mtd2 kernel, mtd3 rootfs, mtd4 customer, mtd5 bootstate. The children are listed in
+		 * that order, not by address, so /dev/mtdN matches the CCPA. U-Boot fixes two offsets: it finds "boot" (our
+		 * kernel, ANDROID! image) and "env" through the GPT at 0x5c000 inside uboot, and the env at 0xea0000 holds
+		 * the only working bootcmd. 0xeb0000 (the GPT's env-redund) stays unmapped. rootfs is the squashfs with the
+		 * OCBM overlay region at its end (board.env OVERLAY_OFFSET); customer is the persist archive.
+		 */
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "uboot";		/* boot0 + OpenSBI + U-Boot 2018.07 + GPT, mtd0 */
+				reg = <0x000000 0x060000>;
+				read-only;
+			};
+
+			partition@ea0000 {
+				label = "env";			/* U-Boot env (bootcmd), mtd1 */
+				reg = <0xea0000 0x010000>;
+				read-only;
+			};
+
+			partition@60000 {
+				label = "kernel";		/* Image + DTB + recovery initramfs (ANDROID! boot image), mtd2 */
+				reg = <0x060000 0x310000>;
+			};
+
+			partition@370000 {
+				label = "rootfs";		/* squashfs + OCBM overlay region, mtd3 */
+				reg = <0x370000 0xb30000>;
+			};
+
+			partition@ec0000 {
+				label = "customer";		/* persist archive (64 KiB), mtd4 */
+				reg = <0xec0000 0x010000>;
+			};
+
+			partition@ed0000 {
+				label = "bootstate";		/* boot-loop guard mark, mtd5 */
+				reg = <0xed0000 0x010000>;
+			};
+		};
+	};
+};
+
+/* SDIO Wi-Fi: 4-bit, SD-HS 50 MHz, in-band IRQ, no wake line (hardware.md 5; f-io DTS) */
+&mmc1 {
+	bus-width = <4>;
+	max-frequency = <50000000>;
+	non-removable;
+	cap-sd-highspeed;
+	cap-sdio-irq;
+	keep-power-in-suspend;
+	no-mmc;
+	no-sd;
+	vmmc-supply = <&reg_wlan>;
+	mmc-pwrseq = <&wlan_pwrseq>;
+	status = "okay";
+};
+
+/* MFi Authentication Coprocessor 3.0 on TWI1, PD18/PD19 (hardware.md 6; identified live by the lead,
+ * 2026-10-18: device version 0x07, protocol 3.0, device id 0x300; the 2.0C datasheet on disk does not
+ * describe this part). 400 kHz: ACKed and worked live in iter1-3; whether it is the part's rated
+ * maximum is UNVERIFIED (no 3.0 datasheet on disk; the stock DT ran 100 kHz). */
+&i2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&twi1_pd_pins>;
+	clock-frequency = <400000>;
+	status = "okay";
+};
+
+/* USB-C, device only. VBUS detect (PL3) is not wired in: the PHY assumes VBUS present, as f-io does.
+ * FIFO table: the one-function double-buffered one (patches-ours/0007; ep1 bulk pair double-buffered +
+ * ep2 interrupt IN) is the default; c2air-v821b-legacy.dts adds `c2air,legacy-5ep-fifo` for the old
+ * five single-buffered endpoints. */
+&usb_otg {
+	status = "okay";
+};
+
+&usbphy {
+	status = "okay";
+};
+
+/* Hardware watchdog: present as a dev tool only (owner design: OCBM carries the heartbeat and the soft
+ * recovery). Never armed by Linux on its own: the driver starts it only on open (or if it were running at
+ * probe, which the boot chain never leaves it: MODE EN=0 live), HANDLE_BOOT_ENABLED is off. Map and PRCM
+ * release proven live in iter4 (patches-ours/0006, dtsi node). */
+&wdt {
+	status = "okay";
+};

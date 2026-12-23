@@ -1,0 +1,44 @@
+#!/bin/sh
+# wdt-test [info|feed N|reset]: the watchdog through sysfs (CONFIG_WATCHDOG_SYSFS) and the WDIOC ioctls
+# (/sbin/wdt-ctl, no libc). The sunxi_wdt node is the D1 register map, UNVERIFIED on the V821 until
+# `wdt-test reset` really resets the board (docs/kernel.md "Live checks").
+#   info      (default) sysfs attributes + open/ioctl/magic-close round trip: must NOT reboot afterwards
+#   feed N    arm, feed every second for N s (use N > 16), magic close: must stay up and not reboot after
+#   reset     arm and stop feeding: the board must reset in about 16 s (save your work first)
+#   on [T]    arm + feed through wdt-ctl guard (pid in /var/run/wdt-guard.pid) = WDT_MODE=guard; dev use only:
+#             the board ships DISARMED by owner design (kernel.md 4c)
+#   off       terminate the guard (it stops the hardware with the magic close) or, with no guard, stop a
+#             timer nobody holds; prints whether the hardware really stopped (wdt-ctl info after it)
+#   status    guard pid, sysfs state/timeout
+# WARNING: while /dev/watchdog is open the hardware counts. If the session that runs `wdt-test feed`
+# drops (telnet over the USB link), wdt-ctl gets SIGHUP and stops the watchdog with the magic close;
+# anything else that opens /dev/watchdog and dies without 'V' (or a SIGKILL) reboots the board ~16 s later.
+W=/sys/class/watchdog/watchdog0
+if [ -d $W ]; then
+    echo "== $W"
+    for a in identity timeout state bootstatus nowayout status timeleft; do
+        [ -r $W/$a ] && echo "  $a: $(cat $W/$a 2>/dev/null)"
+    done
+else
+    echo "no $W (CONFIG_WATCHDOG_SYSFS off or the sunxi_wdt did not probe: dmesg | grep -i wdt)"
+fi
+dmesg | grep -i -E "wdt|watchdog" | tail -n 5
+[ -c /dev/watchdog ] || { echo "no /dev/watchdog"; exit 1; }
+G=/var/run/wdt-guard.pid
+gpid() { [ -r $G ] && kill -0 "$(cat $G)" 2>/dev/null && cat $G; }
+case ${1:-info} in
+    status) p=$(gpid); M=$(devmem 0x4a001018 32 2>/dev/null); EN=$(( ${M:-0} & 1 )); SEC=$(( (${M:-0} >> 5) & 0x1ff ))
+        echo "hardware MODE $M: $( [ $EN -eq 1 ] && echo "ARMED, $SEC s" || echo DISARMED ); sysfs state $(cat $W/state 2>/dev/null); guard: ${p:+running, pid $p}${p:-not running}; WDT_MODE=$( . /etc/watchdog.conf 2>/dev/null; echo ${WDT_MODE:-?} )"; exit 0 ;;
+    on) p=$(gpid); [ -n "$p" ] && { echo "guard already running (pid $p)"; exit 0; }
+        setsid wdt-ctl guard "${2:-16}" > /dev/null 2>&1 < /dev/null & echo $! > $G; sleep 1
+        kill -0 "$(cat $G)" 2>/dev/null && echo "guard started (pid $(cat $G), ${2:-16} s)" || { echo "guard died at once (open failed? EBUSY = someone else holds /dev/watchdog)"; exit 1; } ;;
+    off) p=$(gpid)
+        if [ -n "$p" ]; then kill -TERM "$p"; sleep 2; kill -0 "$p" 2>/dev/null && echo "guard $p did not exit" || echo "guard $p stopped (magic close)"; rm -f $G
+        else echo "no guard; stopping a timer nobody holds:"; wdt-ctl disable; fi
+        echo "verify: the board must stay up; sysfs state: $(cat $W/state 2>/dev/null)"; exit 0 ;;
+    info) [ -n "$(gpid)" ] && { echo "guard holds /dev/watchdog (pid $(gpid)); run wdt-test off first for the ioctl round trip"; exit 1; }; wdt-ctl info ;;
+    feed) [ -n "$(gpid)" ] && { echo "guard holds /dev/watchdog; wdt-test off first"; exit 1; }; wdt-ctl feed "${2:-30}" ;;
+    reset) p=$(gpid); [ -n "$p" ] && { kill -TERM "$p"; sleep 2; rm -f $G; }; echo "resetting in ~16 s via the watchdog ..."; sync; wdt-ctl reset ;;
+    *) echo "usage: wdt-test [info|feed N|reset|on [T]|off|status]"; exit 1 ;;
+esac
+echo "dmesg after:"; dmesg | grep -i -E "wdt|watchdog" | tail -n 3

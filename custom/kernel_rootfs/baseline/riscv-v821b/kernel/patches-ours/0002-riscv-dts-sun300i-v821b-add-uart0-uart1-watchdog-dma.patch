@@ -1,0 +1,93 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] riscv: dts: sun300i-v821b: add uart0, uart1, watchdog and dma nodes
+
+uart0/uart1 as snps,dw-apb-uart with their PLIC sources and the new CCU gates (hardware.md 3, 4).
+The watchdog is the V821 variant of sunxi_wdt (patches-ours/0006) released through PRCM 0x4a00001c
+bit 3 (a reset-simple line; the bit every boot-chain reset path sets first). The DMA controller is
+sun6i-dma in its H6/D1 configuration, grounded in the stock driver (docs/kernel.md "DMA"). All stay
+disabled in the dtsi; the board DTS enables what it uses.
+---
+--- a/arch/riscv/boot/dts/allwinner/sun300i-v821b.dtsi
++++ b/arch/riscv/boot/dts/allwinner/sun300i-v821b.dtsi
+@@ -92,6 +92,51 @@
+ 			#reset-cells = <1>;
+ 		};
+ 
++		dma: dma-controller@43002000 {
++			/*
++			 * C2Air: 4 channels, 54 request lines, PLIC 51 (KDTB:1079-1105). The stock driver for
++			 * "allwinner,dma-v108" is sun6i-dma with the H6/D1 configuration: its per-version config
++			 * struct has the mainline layout and its burst/DRQ/mode/width helpers compile to the
++			 * exact bfoz words of the H6-style macros (docs/kernel.md "DMA"); its IRQ accessors are
++			 * mainline's DMA_IRQ_EN(i) = 4*i, DMA_IRQ_STAT(i) = 0x10 + 4*i (hardware.md 9a). Not read
++			 * back: the LLI layout (UNVERIFIED until a live transfer). Disabled; the DMA DTS enables it.
++			 */
++			compatible = "allwinner,sun20i-d1-dma";
++			reg = <0x0 0x43002000 0x0 0x1000>;
++			interrupts = <51 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ccu CLK_BUS_DMA>, <&ccu CLK_MBUS_DMA>;
++			clock-names = "bus", "mbus";
++			resets = <&ccu RST_BUS_DMA>;
++			dma-channels = <4>;
++			dma-requests = <54>;
++			#dma-cells = <1>;
++			status = "disabled";
++		};
++
++		uart0: serial@42500000 {
++			/* C2Air: 3-pad console, PLIC 3, 64-byte FIFO, 192 MHz apb-spc (hardware.md 3) */
++			compatible = "snps,dw-apb-uart";
++			reg = <0x0 0x42500000 0x0 0x400>;
++			interrupts = <3 IRQ_TYPE_LEVEL_HIGH>;
++			reg-shift = <2>;
++			reg-io-width = <4>;
++			clocks = <&ccu CLK_BUS_UART0>;
++			resets = <&ccu RST_BUS_UART0>;
++			status = "disabled";
++		};
++
++		uart1: serial@42500400 {
++			/* C2Air: BT H4, PLIC 4, 128-byte FIFO (hardware.md 4) */
++			compatible = "snps,dw-apb-uart";
++			reg = <0x0 0x42500400 0x0 0x400>;
++			interrupts = <4 IRQ_TYPE_LEVEL_HIGH>;
++			reg-shift = <2>;
++			reg-io-width = <4>;
++			clocks = <&ccu CLK_BUS_UART1>;
++			resets = <&ccu RST_BUS_UART1>;
++			status = "disabled";
++		};
++
+ 		i2c1: i2c@42502400 {
+ 			compatible = "allwinner,sun6i-a31-i2c";
+ 			reg = <0x0 0x42502400 0x0 0x400>;
+@@ -197,5 +242,29 @@
+ 			clocks = <&dcxo>;
+ 			#clock-cells = <1>;
+ 		};
++
++		/*
++		 * C2Air: PRCM register 0x4a00001c, bit 3 releases the watchdog block (stock DT: wdt
++		 * `resets = <&prcm_ccu 0>`; boot0 0x11ac and U-Boot 0x1c290/0x20eb2 set this bit before every
++		 * watchdog access). reset-simple, active-low: a released line is a set bit. Other bits of
++		 * the register are untouched (read-modify-write).
++		 */
++		prcm_rst: reset-controller@4a00001c {
++			compatible = "allwinner,sun6i-a31-clock-reset";
++			reg = <0x0 0x4a00001c 0x0 0x4>;
++			#reset-cells = <1>;
++		};
++
++		wdt: watchdog@4a001000 {
++			/*
++			 * C2Air: stock "allwinner,wdt-v105", 0x20 bytes, no irq (KDTB:1107). Register map from
++			 * the vendor driver (IMG+0x1b8c88..): ctrl 0x10, cfg 0x14, mode 0x18 with the timeout in
++			 * seconds at [13:5] and bit 4 set, soft reset 0x08, key 0x16aa; see patches-ours/0006.
++			 */
++			compatible = "allwinner,sun300i-v821-wdt";
++			reg = <0x0 0x4a001000 0x0 0x20>;
++			resets = <&prcm_rst 3>;
++			status = "disabled";
++		};
+ 	};
+ };

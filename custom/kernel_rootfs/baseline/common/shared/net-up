@@ -100,7 +100,7 @@ if [ "$MODE" = ncm ]; then
 fi
 if [ "$MODE" = ocbm ]; then
     # A pure accessory device: class at the interface (0xFF/0xFF/0x00 in ocbm-accessory's descriptors),
-    # as the stock g_android_accessory gadget (ccpa/rootfs/script/ocbm_boot.sh).
+    # as the stock g_android_accessory gadget (boards/ccpa-imx6ul/rootfs/script/ocbm_boot.sh).
     for a in bDeviceClass bDeviceSubClass bDeviceProtocol; do echo 0x00 > "$G/$a"; done
     # functionfs instance name = the part after "ffs."; the descriptors must be written (ocbm-accessory
     # does that, ep1/ep2 appear) BEFORE the UDC is bound, or the bind fails.
@@ -123,14 +123,18 @@ echo "$USB_PRODUCT" > "$G/strings/0x409/product"
 echo "$serial" > "$G/strings/0x409/serialnumber"
 echo "$MODE" > "$G/configs/c.1/strings/0x409/configuration"
 ln -s "$G/functions/$F" "$G/configs/c.1/"
-if ! echo "$UDC" > "$G/UDC" 2>/dev/null; then
+if [ "$MODE" = ocbm ] && command -v usb-primer > /dev/null 2>&1; then
+    # GM AAOS 14 USB admission: usb-primer presents an MTP primer with this serial first and then binds the
+    # UDC itself; on a SoC that is not a known OCBM adapter, or when disabled, it binds directly (usb-primer).
+    setsid usb-primer watch "$G" "$UDC" < /dev/null >> /run/log/usb-primer.log 2>&1 &
+elif ! echo "$UDC" > "$G/UDC" 2>/dev/null; then
     log "binding $UDC as $MODE failed (dmesg)"
     net-down >/dev/null 2>&1
     exit 1
 fi
 
 if [ "$MODE" = ocbm ]; then
-    log "$UDC bound as OCBM accessory $VID:$PID, /dev/usb_accessory -> $(readlink /dev/usb_accessory 2> /dev/null), ocbmd: ${OCBMD:-none, start it by hand} (logs: /run/log/ocbm-accessory.log, /run/log/ocbmd.log)"
+    log "$UDC bound as OCBM accessory $VID:$PID$(command -v usb-primer > /dev/null 2>&1 && echo " after the GM admission primer (/run/log/usb-primer.log)"), /dev/usb_accessory -> $(readlink /dev/usb_accessory 2> /dev/null), ocbmd: ${OCBMD:-none, start it by hand} (logs: /run/log/ocbm-accessory.log, /run/log/ocbmd.log)"
     echo usb_accessory
     exit 0
 fi

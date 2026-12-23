@@ -1,0 +1,370 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] tracing: trace event classes selectable at build time
+
+Trace events are all or nothing upstream: CONFIG_TRACEPOINTS brings every TRACE_SYSTEM of
+everything compiled in. On the C2Air (64 MiB, a 3.2 MB boot slot) the 694 events of iteration
+11 cost 850 KB of Image and 851 KB of resident RAM, and the product tooling (trace-usb,
+trace-boot) only ever enables irq, musb, gadget, net/napi/skb, sched, timer, workqueue and
+initcall; 146 KB of that is cfg80211's rdev_* alone.
+
+Add seven Kconfig bools (default y = upstream) that compile whole classes of TRACE_SYSTEMs
+out: the list per class is include/trace/trace_event_classes.h. The mechanism lives in the
+unguarded tail of <linux/tracepoint.h>, which already (re)defines the TRACE_EVENT family per
+trace header: when the header's TRACE_SYSTEM is in a class that is off, the four
+DECLARE_TRACE* front ends the family is built on become DECLARE_EVENT_NOP stubs, and
+<trace/define_trace.h> skips its CREATE_TRACE_POINTS pass for that header. Every unit that
+includes the header sees the same empty inline functions, so nothing references the
+tracepoint and nothing is emitted for it: no struct tracepoint, traceiter, static key,
+event descriptor, field table or print format, and it is absent from available_events.
+An EXPORT_TRACEPOINT_SYMBOL of a stubbed tracepoint compiles against one-byte static
+placeholders the stub declares (export.h declares `extern typeof(sym) sym`), and the export
+entry is trimmed like any unused export (TRIM_UNUSED_KSYMS; a module importing one would be a
+configuration error the build's import check reports). The stubs are the !TRACEPOINTS_ENABLED set,
+so a system that is off behaves exactly as if tracepoints were not configured (a probe
+registration on it returns -ENOSYS). mmap_lock and rseq are never listed (other headers test their tracepoints with
+tracepoint_enabled()), nor is module (its header sets TRACE_SYSTEM only under
+CREATE_TRACE_POINTS, so a unit without it would keep the real inline); the C2Air build
+scans the linked vmlinux for any text reference to a placeholder.
+Headers whose TRACE_SYSTEM is not an identifier go by TRACE_SYSTEM_VAR (spi-mem -> spi_mem).
+With all seven bools on the vmlinux is byte-identical to the unpatched tree.
+---
+--- a/include/linux/tracepoint.h
++++ b/include/linux/tracepoint.h
+@@ -719,3 +719,107 @@
+ 	DECLARE_EVENT_NOP(name, PARAMS(proto), PARAMS(args))
+ 
+ #endif /* ifdef TRACE_EVENT (see note above) */
++
++/*
++ * C2Air: trace event classes (kernel/trace/Kconfig "Trace event classes", the TRACE_SYSTEM
++ * list per class in <trace/trace_event_classes.h>). A trace header whose TRACE_SYSTEM belongs
++ * to a class that is compiled out gets the no-op stubs (DECLARE_EVENT_NOP) for all four
++ * DECLARE_TRACE* front ends, which the whole TRACE_EVENT / DEFINE_EVENT family above is built
++ * on, so every unit including that header sees the same empty inline functions and nothing
++ * is emitted for it anywhere; <trace/define_trace.h> skips the CREATE_TRACE_POINTS pass for
++ * such a header. Evaluated on every inclusion that is not one of the define_trace.h re-read
++ * passes (the two #ifndef blocks above only run once per unit), so a unit that includes
++ * several trace headers switches the family per header; the standard definitions are
++ * restored verbatim when the next header's class is on.
++ */
++#ifndef TRACE_HEADER_MULTI_READ
++#include <trace/trace_event_classes.h>
++/*
++ * The stub: the !TRACEPOINTS_ENABLED set of inline functions above (so a system that is off
++ * behaves exactly as with tracepoints off: trace_x() and trace_call__x() empty, a probe
++ * registration returns -ENOSYS, x_enabled() false) plus one-byte weak placeholders for the three symbols an
++ * EXPORT_TRACEPOINT_SYMBOL() of the name declares against (`extern typeof(sym) sym;` in
++ * export.h; modpost insists an exported symbol is global, so not static). The weak copies of
++ * every unit merge into one, --gc-sections drops it unless an export entry survives the
++ * ksymtab trim, and build.sh asserts that no module imports such a one-byte symbol. A real
++ * DECLARE_TRACEPOINT() of the same name in a unit that sees the stub is a type conflict,
++ * i.e. a loud signal to keep that system on. The placeholders come first so the expansion
++ * ends with the inline function body, as upstream's does: not every TRACE_EVENT() use is
++ * followed by ';'.
++ */
++#define __DECLARE_TRACE_STUB(name, proto, args, data_proto)		\
++	__weak const char __tracepoint_##name;				\
++	__weak const char __traceiter_##name;				\
++	__weak const char __SCK__tp_func_##name;			\
++	static inline void trace_##name(proto)				\
++	{ }								\
++	static inline void trace_call__##name(proto)			\
++	{ }								\
++	static inline int						\
++	register_trace_##name(void (*probe)(data_proto),		\
++			      void *data)				\
++	{								\
++		return -ENOSYS;						\
++	}								\
++	static inline int						\
++	unregister_trace_##name(void (*probe)(data_proto),		\
++				void *data)				\
++	{								\
++		return -ENOSYS;						\
++	}								\
++	static inline void check_trace_callback_type_##name(void (*cb)(data_proto)) \
++	{								\
++	}								\
++	static inline bool						\
++	__trace_##name##_enabled(void)					\
++	{								\
++		return false;						\
++	}								\
++	static inline bool						\
++	trace_##name##_enabled(void)					\
++	{								\
++		return false;						\
++	}
++#if __TRACE_SYSTEM_IS_OFF()
++#undef DECLARE_TRACE
++#define DECLARE_TRACE(name, proto, args)				\
++	__DECLARE_TRACE_STUB(name##_tp, PARAMS(proto), PARAMS(args),	\
++			     PARAMS(void *__data, proto))
++#undef DECLARE_TRACE_CONDITION
++#define DECLARE_TRACE_CONDITION(name, proto, args, cond)		\
++	__DECLARE_TRACE_STUB(name##_tp, PARAMS(proto), PARAMS(args),	\
++			     PARAMS(void *__data, proto))
++#undef DECLARE_TRACE_EVENT
++#define DECLARE_TRACE_EVENT(name, proto, args)				\
++	__DECLARE_TRACE_STUB(name, PARAMS(proto), PARAMS(args),		\
++			     PARAMS(void *__data, proto))
++#undef DECLARE_TRACE_EVENT_CONDITION
++#define DECLARE_TRACE_EVENT_CONDITION(name, proto, args, cond)		\
++	__DECLARE_TRACE_STUB(name, PARAMS(proto), PARAMS(args),		\
++			     PARAMS(void *__data, proto))
++#define __TRACE_SYSTEM_FAMILY_NOP
++#elif defined(__TRACE_SYSTEM_FAMILY_NOP)
++/* the previous header of this unit was compiled out: back to the definitions above, verbatim */
++#undef __TRACE_SYSTEM_FAMILY_NOP
++#undef DECLARE_TRACE
++#define DECLARE_TRACE(name, proto, args)				\
++	__DECLARE_TRACE(name##_tp, PARAMS(proto), PARAMS(args),		\
++			cpu_online(raw_smp_processor_id()),		\
++			PARAMS(void *__data, proto))
++#undef DECLARE_TRACE_CONDITION
++#define DECLARE_TRACE_CONDITION(name, proto, args, cond)		\
++	__DECLARE_TRACE(name##_tp, PARAMS(proto), PARAMS(args),		\
++			cpu_online(raw_smp_processor_id()) && (PARAMS(cond)), \
++			PARAMS(void *__data, proto))
++#undef DECLARE_TRACE_EVENT
++#define DECLARE_TRACE_EVENT(name, proto, args)				\
++	__DECLARE_TRACE(name, PARAMS(proto), PARAMS(args),		\
++			cpu_online(raw_smp_processor_id()),		\
++			PARAMS(void *__data, proto))
++#undef DECLARE_TRACE_EVENT_CONDITION
++#define DECLARE_TRACE_EVENT_CONDITION(name, proto, args, cond)		\
++	__DECLARE_TRACE(name, PARAMS(proto), PARAMS(args),		\
++			cpu_online(raw_smp_processor_id()) && (PARAMS(cond)), \
++			PARAMS(void *__data, proto))
++#endif
++#endif /* TRACE_HEADER_MULTI_READ */
+--- a/include/trace/define_trace.h
++++ b/include/trace/define_trace.h
+@@ -21,6 +21,15 @@
+ /* Prevent recursion */
+ #undef CREATE_TRACE_POINTS
+ 
++/*
++ * C2Air: a TRACE_SYSTEM whose trace event class is compiled out declared only no-op stubs
++ * (<linux/tracepoint.h>, <trace/trace_event_classes.h>): nothing to define, print or register.
++ */
++#include <trace/trace_event_classes.h>
++#if __TRACE_SYSTEM_IS_OFF()
++#define CREATE_TRACE_POINTS
++#else
++
+ #include <linux/stringify.h>
+ 
+ #undef TRACE_EVENT
+@@ -171,4 +180,5 @@
+ /* We may be processing more files */
+ #define CREATE_TRACE_POINTS
+ 
++#endif /* !__TRACE_SYSTEM_IS_OFF() */
+ #endif /* CREATE_TRACE_POINTS */
+--- /dev/null
++++ b/include/trace/trace_event_classes.h
+@@ -0,0 +1,141 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * C2Air: trace event classes selectable at build time (kernel/trace/Kconfig "Trace event classes").
++ *
++ * A TRACE_SYSTEM listed under a class that is off is compiled out as a whole: every TRACE_EVENT,
++ * DEFINE_EVENT and DECLARE_TRACE of its header becomes the no-op inline stub (DECLARE_EVENT_NOP:
++ * trace_<name>() empty, trace_<name>_enabled() false), the CREATE_TRACE_POINTS unit emits no
++ * tracepoint, traceiter, event descriptor or print format, and the event is absent from
++ * /sys/kernel/tracing/available_events. <linux/tracepoint.h> picks the macro family per header and
++ * <trace/define_trace.h> skips the definition pass, both through __TRACE_SYSTEM_IS_OFF().
++ *
++ * Link safety: every unit including the header sees the stubs, so a stubbed tracepoint is never
++ * called. An EXPORT_TRACEPOINT_SYMBOL() of one (mm/slab_common.c, net/core/net-traces.c, block,
++ * dma-fence, ...) compiles against one-byte weak placeholders the stub declares and the export
++ * entry is trimmed like any unused export (TRIM_UNUSED_KSYMS); a module importing such a symbol
++ * would be a configuration error, which build.sh's import check reports. The stubs are the
++ * !TRACEPOINTS_ENABLED set of <linux/tracepoint.h>, so a system that is off behaves exactly as
++ * if tracepoints were not configured (register_trace_<name>() returns -ENOSYS). A header whose
++ * tracepoints are tested from other headers through tracepoint_enabled() (mmap_lock, rseq) is
++ * never listed: the test would not compile against the placeholder. Nor is a header that does
++ * not set TRACE_SYSTEM on every inclusion (trace/events/module.h sets it only under
++ * CREATE_TRACE_POINTS): a unit without it keeps the real inline, which links against the
++ * defining unit's placeholder and jumps into data. build.sh scans the linked vmlinux for
++ * exactly that (no text reference to a weak __tracepoint_/__traceiter_ symbol).
++ *
++ * The system name is the TRACE_SYSTEM token (TRACE_SYSTEM_VAR for the few headers whose name is
++ * not an identifier, e.g. spi-mem -> spi_mem). Classes are only honoured with EVENT_TRACING: the
++ * notrace build keeps the upstream !TRACEPOINTS_ENABLED stubs for everything.
++ */
++/*
++ * Re-evaluated on every inclusion (tracepoint.h includes this on every non-re-read pass, so once per
++ * trace header): the name to test is TRACE_SYSTEM_VAR when the header defines one, else TRACE_SYSTEM.
++ */
++#undef __TRACE_SYSTEM_IS_OFF
++#ifdef TRACE_SYSTEM_VAR
++#define __TRACE_SYSTEM_IS_OFF()	__is_defined(__TRACE_SYSTEM_OFF(TRACE_SYSTEM_VAR))
++#else
++#define __TRACE_SYSTEM_IS_OFF()	__is_defined(__TRACE_SYSTEM_OFF(TRACE_SYSTEM))
++#endif
++
++#ifndef _TRACE_TRACE_EVENT_CLASSES_H
++#define _TRACE_TRACE_EVENT_CLASSES_H
++
++#include <linux/kconfig.h>
++
++#define __TRACE_SYSTEM_OFF_P(s)	__TRACE_SYSTEM_OFF_##s
++#define __TRACE_SYSTEM_OFF(s)	__TRACE_SYSTEM_OFF_P(s)
++
++#if IS_ENABLED(CONFIG_EVENT_TRACING)
++
++#if !IS_ENABLED(CONFIG_TRACE_EVENT_CLASS_CFG80211)
++#define __TRACE_SYSTEM_OFF_cfg80211	1
++#endif
++
++#if !IS_ENABLED(CONFIG_TRACE_EVENT_CLASS_MM)
++#define __TRACE_SYSTEM_OFF_kmem		1
++#define __TRACE_SYSTEM_OFF_vmscan	1
++#define __TRACE_SYSTEM_OFF_oom		1
++#define __TRACE_SYSTEM_OFF_filemap	1
++#define __TRACE_SYSTEM_OFF_percpu	1
++#define __TRACE_SYSTEM_OFF_migrate	1
++#define __TRACE_SYSTEM_OFF_mmap		1
++#define __TRACE_SYSTEM_OFF_pagemap	1
++#define __TRACE_SYSTEM_OFF_readahead	1
++#define __TRACE_SYSTEM_OFF_vmalloc	1
++#define __TRACE_SYSTEM_OFF_maple_tree	1
++#define __TRACE_SYSTEM_OFF_compaction	1
++#define __TRACE_SYSTEM_OFF_page_isolation 1
++#define __TRACE_SYSTEM_OFF_huge_memory	1
++#define __TRACE_SYSTEM_OFF_thp		1
++#define __TRACE_SYSTEM_OFF_ksm		1
++#define __TRACE_SYSTEM_OFF_cma		1
++#endif
++
++#if !IS_ENABLED(CONFIG_TRACE_EVENT_CLASS_DMA)
++#define __TRACE_SYSTEM_OFF_dma		1
++#define __TRACE_SYSTEM_OFF_dma_buf	1
++#define __TRACE_SYSTEM_OFF_dma_fence	1
++#endif
++
++#if !IS_ENABLED(CONFIG_TRACE_EVENT_CLASS_NET_PROTO)
++#define __TRACE_SYSTEM_OFF_tcp		1
++#define __TRACE_SYSTEM_OFF_sock		1
++#define __TRACE_SYSTEM_OFF_udp		1
++#define __TRACE_SYSTEM_OFF_icmp		1
++#define __TRACE_SYSTEM_OFF_fib		1
++#define __TRACE_SYSTEM_OFF_fib6		1
++#define __TRACE_SYSTEM_OFF_neigh	1
++#define __TRACE_SYSTEM_OFF_qdisc	1
++#define __TRACE_SYSTEM_OFF_xdp		1
++#define __TRACE_SYSTEM_OFF_netlink	1
++#define __TRACE_SYSTEM_OFF_page_pool	1
++#define __TRACE_SYSTEM_OFF_bridge	1
++#endif
++
++#if !IS_ENABLED(CONFIG_TRACE_EVENT_CLASS_FS)
++#define __TRACE_SYSTEM_OFF_writeback	1
++#define __TRACE_SYSTEM_OFF_block	1
++#define __TRACE_SYSTEM_OFF_filelock	1
++#define __TRACE_SYSTEM_OFF_fsnotify	1
++#define __TRACE_SYSTEM_OFF_iomap	1
++#define __TRACE_SYSTEM_OFF_timestamp	1
++#endif
++
++#if !IS_ENABLED(CONFIG_TRACE_EVENT_CLASS_DRIVERS)
++#define __TRACE_SYSTEM_OFF_clk		1
++#define __TRACE_SYSTEM_OFF_regulator	1
++#define __TRACE_SYSTEM_OFF_spi		1
++#define __TRACE_SYSTEM_OFF_spi_mem	1
++#define __TRACE_SYSTEM_OFF_i2c		1
++#define __TRACE_SYSTEM_OFF_smbus	1
++#define __TRACE_SYSTEM_OFF_gpio		1
++#define __TRACE_SYSTEM_OFF_mmc		1
++#define __TRACE_SYSTEM_OFF_watchdog	1
++#define __TRACE_SYSTEM_OFF_pci		1
++#define __TRACE_SYSTEM_OFF_pci_controller 1
++#define __TRACE_SYSTEM_OFF_dev		1
++#define __TRACE_SYSTEM_OFF_power	1
++#define __TRACE_SYSTEM_OFF_rpm		1
++#endif
++
++#if !IS_ENABLED(CONFIG_TRACE_EVENT_CLASS_KERNEL)
++#define __TRACE_SYSTEM_OFF_task		1
++#define __TRACE_SYSTEM_OFF_signal	1
++#define __TRACE_SYSTEM_OFF_notifier	1
++#define __TRACE_SYSTEM_OFF_cpuhp	1
++#define __TRACE_SYSTEM_OFF_ipi		1
++#define __TRACE_SYSTEM_OFF_csd		1
++#define __TRACE_SYSTEM_OFF_lock		1
++#define __TRACE_SYSTEM_OFF_printk	1
++#define __TRACE_SYSTEM_OFF_error_report	1
++#define __TRACE_SYSTEM_OFF_alarmtimer	1
++#define __TRACE_SYSTEM_OFF_hw_pressure	1
++#define __TRACE_SYSTEM_OFF_exceptions	1
++#define __TRACE_SYSTEM_OFF_capability	1
++#define __TRACE_SYSTEM_OFF_rcu		1
++#define __TRACE_SYSTEM_OFF_riscv	1
++#endif
++
++#endif /* CONFIG_EVENT_TRACING */
++#endif /* _TRACE_TRACE_EVENT_CLASSES_H */
+--- a/kernel/trace/Kconfig
++++ b/kernel/trace/Kconfig
+@@ -151,6 +151,59 @@
+ 	select GLOB
+ 	bool
+ 
++# C2Air: whole trace event classes (sets of TRACE_SYSTEMs, listed in include/trace/trace_event_classes.h)
++# compiled out. A system whose class is off declares no-op stubs for every tracepoint of its header, so
++# nothing is emitted for it (no tracepoint, traceiter, descriptor or print format) and it is absent from
++# available_events. Every unit sees the same stubs; an EXPORT_TRACEPOINT_SYMBOL of a stubbed tracepoint
++# compiles against a placeholder and is trimmed with the other unused exports. Default y = upstream.
++menu "Trace event classes"
++	depends on EVENT_TRACING
++
++config TRACE_EVENT_CLASS_CFG80211
++	bool "cfg80211 (rdev_*, cfg80211_*, wiphy_work_*)"
++	default y
++	help
++	  net/wireless/trace.h, 204 tracepoints: the largest class of a cfg80211 kernel.
++
++config TRACE_EVENT_CLASS_MM
++	bool "memory management (kmem, vmscan, oom, filemap, percpu, migrate, mmap, pagemap, readahead, vmalloc, maple_tree, ...)"
++	default y
++	help
++	  The mm/ tracepoints except mmap_lock, whose tracepoints other headers test with
++	  tracepoint_enabled() and which therefore always stays.
++
++config TRACE_EVENT_CLASS_DMA
++	bool "DMA mapping, dma-buf, dma-fence"
++	default y
++
++config TRACE_EVENT_CLASS_NET_PROTO
++	bool "network protocols (tcp, sock, udp, icmp, fib, fib6, neigh, qdisc, xdp, netlink, page_pool, bridge)"
++	default y
++	help
++	  The net, napi and skb systems (device path) are not part of this class and always stay.
++
++config TRACE_EVENT_CLASS_FS
++	bool "file systems and block (writeback, block, filelock, fsnotify, iomap, timestamp)"
++	default y
++
++config TRACE_EVENT_CLASS_DRIVERS
++	bool "driver subsystems (clk, regulator, spi, spi-mem, i2c, smbus, gpio, mmc, watchdog, pci, devres, power, rpm)"
++	default y
++	help
++	  The USB gadget and musb systems are not part of this class and always stay.
++
++config TRACE_EVENT_CLASS_KERNEL
++	bool "core kernel (task, signal, notifier, cpuhp, ipi, csd, lock, printk, error_report, alarmtimer, hw_pressure, exceptions, capability, rcu, riscv)"
++	default y
++	help
++	  The irq, sched, timer, workqueue, initcall and raw_syscalls systems are not part of this
++	  class and always stay; so do rseq, whose tracepoints <linux/rseq_entry.h> tests with
++	  tracepoint_enabled() from every unit that includes it, and module, whose header sets
++	  TRACE_SYSTEM only under CREATE_TRACE_POINTS (a unit without it would keep the real
++	  inline and call into the placeholder of the defining unit).
++
++endmenu
++
+ config CONTEXT_SWITCH_TRACER
+ 	bool
+ 

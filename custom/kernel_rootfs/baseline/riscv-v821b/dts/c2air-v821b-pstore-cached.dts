@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0
+// Variant of c2air-v821b.dts, which is derived from f-io/LIVI sun300i-v821b-livi-link.dts
+// (https://github.com/f-io/LIVI; project GPL-3.0-or-later, upstream SPDX tag GPL-2.0 kept), read at 9.4.0.
+// Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
+// Modified 2026-10-17 to 2026-10-28.
+/*
+ * C2Air with the ramoops zones mapped cached, as iter1-11 had them (no mem-type: ramoops' default,
+ * write-combined, which rv32 cannot express and which ends up a cached vmap). OPTIONAL variant, built
+ * with `PSTORE_CACHED=1 build.sh c2air`, same kernel as the default image, DTB only: the A/B for the
+ * iter12 pstore fix (patches-ours/0013 is inert without mem-type = <1>). Expect the iter11 damage to
+ * come back with it: 64-byte 0xFF runs in dmesg-ramoops-0 after a watchdog reset. docs/kernel.md 4e.
+ */
+#include "c2air-v821b.dts"
+
+/ {
+	model = "Carlinkit C2Air (Allwinner V821B), cached ramoops variant";
+};
+
+&ramoops {
+	/delete-property/ mem-type;
+};

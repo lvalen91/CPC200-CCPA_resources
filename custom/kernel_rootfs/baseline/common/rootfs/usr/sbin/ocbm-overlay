@@ -16,8 +16,8 @@
 #           built by the repository's tools/ocbm_overlay.sh (outside baseline/).
 #   loaded  the payload read from flash hashes to payload_sha256 and is unpacked into a tmpfs at /opt/ocbm
 #           (RAM: the flash copy is never executed, a damaged one is never used). The archive must hold
-#           bin/ocbmd-launch (the command ocbm-accessory spawns per pty generation); etc/rc.ocbm is optional
-#           (`rc.ocbm start`: once, before the accessory comes up, bounded to 30 s; `rc.ocbm service`: the
+#           bin/ocbmd-launch (the command ocbm-accessory spawns per pty generation) and etc/rc.ocbm, which checks
+#           the complete set against etc/MANIFEST (tools/ocbm_overlay.sh always packs both; Rule #1) (`rc.ocbm start`: once, before the accessory comes up, bounded to 30 s; `rc.ocbm service`: the
 #           long-running part, run by init through `ocbm-overlay service`; `rc.ocbm stop`).
 #
 #   ocbm-overlay [status]           header, payload check, loaded state

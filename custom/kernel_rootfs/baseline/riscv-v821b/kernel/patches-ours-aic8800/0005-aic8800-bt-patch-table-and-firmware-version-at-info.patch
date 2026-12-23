@@ -1,0 +1,46 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] aic8800: BT patch-table values and the firmware version at KERN_INFO
+
+With 0003 every bare printk is KERN_DEBUG and the only INFO-level lines (AICWFDBG LOGINFO) are off at
+the ERROR default (iter11's 0002, now the SDK default), so dmesg no longer shows what the BT core was
+configured with. The six lines of aicbt_patch_table_load (btmode, uart baud, flow control, lpm, tx
+power, bt patch version: the values radio-up's attach must match, hardware.md 4) and the Wi-Fi firmware
+version line of rwnx_cfg80211_init come back at KERN_INFO; radio-status greps them.
+---
+diff -ruN a/aic8800_bsp/aic_bsp_driver.c b/aic8800_bsp/aic_bsp_driver.c
+--- a/aic8800_bsp/aic_bsp_driver.c	2026-10-19 10:06:20
++++ b/aic8800_bsp/aic_bsp_driver.c	2026-10-19 10:06:20
+@@ -1663,15 +1663,15 @@
+     		*(data + 15) = (aicbsp_info.cpmode == AICBSP_CPMODE_WORK?aicbt_info[sdiodev->chipid].lpm_enable:0);
+     		*(data + 17) = aicbt_info[sdiodev->chipid].txpwr_lvl;
+ 
+-            printk(KERN_DEBUG "%s bt btmode[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].btmode);
+-    		printk(KERN_DEBUG "%s bt uart_baud[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].uart_baud);
+-    		printk(KERN_DEBUG "%s bt uart_flowctrl[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].uart_flowctrl);
+-    		printk(KERN_DEBUG "%s bt lpm_enable[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].lpm_enable);
+-    		printk(KERN_DEBUG "%s bt tx_pwr[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].txpwr_lvl);
++            printk(KERN_INFO "%s bt btmode[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].btmode);
++    		printk(KERN_INFO "%s bt uart_baud[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].uart_baud);
++    		printk(KERN_INFO "%s bt uart_flowctrl[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].uart_flowctrl);
++    		printk(KERN_INFO "%s bt lpm_enable[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].lpm_enable);
++    		printk(KERN_INFO "%s bt tx_pwr[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].txpwr_lvl);
+     	}
+ 
+     	if (AICBT_PT_VER == p->type) {
+-    		printk(KERN_DEBUG "aicbsp: bt patch version: %s\n", (char *)p->data);
++    		printk(KERN_INFO "aicbsp: bt patch version: %s\n", (char *)p->data);
+     		continue;
+     	}
+ 
+diff -ruN a/aic8800_fdrv/rwnx_main.c b/aic8800_fdrv/rwnx_main.c
+--- a/aic8800_fdrv/rwnx_main.c	2026-10-19 10:06:20
++++ b/aic8800_fdrv/rwnx_main.c	2026-10-19 10:06:20
+@@ -6257,7 +6257,7 @@
+ 
+ 	ret = rwnx_send_get_fw_version_req(rwnx_hw, &fw_version);
+ 	memcpy(wiphy->fw_version, fw_version.fw_version, fw_version.fw_version_len>32? 32 : fw_version.fw_version_len);
+-	AICWFDBG(LOGINFO, "Firmware Version: %s\r\n", fw_version.fw_version);
++	printk(KERN_INFO "aic8800: firmware version %s\n", fw_version.fw_version);	/* C2Air: at INFO, radio-status reads it */
+ 
+ 	wiphy->bands[NL80211_BAND_2GHZ] = &rwnx_band_2GHz;
+ 	for(i = 0; i < wiphy->bands[NL80211_BAND_2GHZ]->n_channels; i++) {

@@ -10,6 +10,13 @@ G=/sys/kernel/config/usb_gadget/baseline
 R=${OCBM_RUN:-/run/ocbm}
 FFS=${OCBM_FFS_DIR:-$R/ffs}
 IF=
+# The GM admission primer first, so it cannot bind the gadget again behind us (usb-primer).
+if [ -r /run/usb-primer.pid ]; then
+    kill "$(cat /run/usb-primer.pid)" 2>/dev/null
+    n=0
+    while [ -r /run/usb-primer.pid ] && [ "$n" -lt 50 ]; do n=$((n + 1)); sleep 0.1; done
+    rm -f /run/usb-primer.pid
+fi
 [ -r "$G/functions/ncm.usb0/ifname" ] && read -r IF < "$G/functions/ncm.usb0/ifname"
 if [ -d "$G" ]; then
     echo "" > "$G/UDC" 2>/dev/null

@@ -1,0 +1,342 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# radio up|down [wifi|bt|both], radio status (also as radio-up / radio-down [wifi|bt|both]): the C2Air's Wi-Fi/BT
+# module ON DEMAND in the baseline rootfs. Nothing runs this at boot; the radios stay off until it is called.
+# Same command line, exit codes (0 done, 1 failed, 2 usage) and output wording ("radio: ..." lines) as the CCPA
+# baseline's radio (baseline/arm-imx6ul/rootfs/usr/sbin/radio, baseline/README.md §2.5), so the OCBM radio seam
+# (radio_hal.sh, backend=baseline) drives both the same way. The set is optional: absent means both, which is
+# what the CCPA radio's up and down always do (it accepts the argument and ignores it).
+# The bring-up is the initramfs tools' (baseline/riscv-v821b/initramfs/sbin/radio-up, radio-down, radio-status),
+# moved here: interfaces enumerated instead of wlan0, modules loaded from modules.dep, the chip identified by
+# its SDIO id, the board facts in /etc/baseline/radio.conf.
+#
+# up    1. power: load the SDIO host driver (RADIO_MMC_DRIVER, a module: nothing probes RADIO_MMC_HOST at boot),
+#          or bind the host when the driver is there and the host is not. The probe switches the module on
+#          (DT regulator, PD11) and releases its reset (DT pwrseq, PD17); the card enumerates.
+#       2. identify the chip by the card's own SDIO vendor:device (/sys/bus/sdio/devices/*/):
+#            0xc8a1:0x0082, 0xc8a1:0x0182  AICSemi AIC8800D80: aic8800_bsp (aic_fw_path=/lib/firmware/aic8800d80,
+#                AIC_FW=<dir> for another set), then aic8800_fdrv (aic_mac=<radio-id wifi>) for EVERY set: in the
+#                0509 SDK the fdrv's init downloads the firmware, the BT patch table included, so Bluetooth alone
+#                needs it too. BT: H4 on BT_UART through bt-attach (HCI_Reset readiness loop, the vendor
+#                Write_BD_ADDR with <radio-id bt>, N_HCI + H4, HCIDEVUP; a detached holder keeps the attach),
+#                at the baud/flow control the bsp patch table configured (its dmesg lines; radio.conf fallback).
+#          an unknown id is reported and nothing is loaded for it (the module stays powered: radio down)
+#       3. wifi|both: every wireless interface administratively up (enumerated from /sys/class/net/*/phy80211,
+#          never assumed). bt alone leaves them down: the BT-only state (an interface already up stays up).
+#       4. bt|both: the attach, then the HCI device with hciup: "UP" with a BD address means the kernel's HCI
+#          init (reset, versions, features, BD address) was answered, i.e. real HCI round trips.
+#       Every module loads after its dependencies, from modules.dep (lib/baseline/radio-lib.sh mod_load, B10).
+# down  bt: HCIDEVDOWN, SIGTERM to the bt-attach holder (it does its own HCIDEVDOWN before it closes the port; no
+#       kill -9), wait for the HCI device to go. wifi: wifi-connect's daemons stopped, interfaces down. Once
+#       nothing is wanted any more: aic8800_fdrv, aic8800_bsp and the host driver unloaded (or the host unbound)
+#       = module unpowered, checked (no SDIO card left). Taking one radio down keeps the modules for the other.
+# status  what is powered, loaded, up and wanted (the interface wording of up), the HCI holder, the identities
+# /run/radio.state holds what is wanted (wifi|bt|both): up adds its set, down subtracts it.
+[ -r "${RADIO_ETC:-/etc/baseline}/board.env" ] && . "${RADIO_ETC:-/etc/baseline}/board.env"
+[ -r "${RADIO_ETC:-/etc/baseline}/radio.conf" ] && . "${RADIO_ETC:-/etc/baseline}/radio.conf"
+. "${RADIO_LIB:-/lib/baseline}/radio-lib.sh"
+HOST=${RADIO_MMC_HOST:-44021000.mmc}
+HOSTMOD=${RADIO_MMC_DRIVER:-sunxi-mmc}
+HOSTDRV=$SYS/bus/platform/drivers/$HOSTMOD
+FW=/lib/firmware
+STATE=$RUN/radio.state
+PIDF=$RUN/bt-attach.pid
+# Unloaded by `down` in this order once nothing is wanted (absent ones are skipped). Bluetooth, hci_uart and
+# cfg80211 are built into this kernel (riscv-v821b/kernel/config/c2air.cfg).
+MODS="aic8800_fdrv aic8800_bsp $(echo "$HOSTMOD" | tr - _)"
+
+say() { echo "radio: $*"; }
+
+usage() { echo "usage: radio up|down [wifi|bt|both] | status (or radio-up / radio-down [wifi|bt|both])" >&2; exit 2; }
+
+# Module power, read back (never written) from the PIO data register: enable bit and reset bit.
+power() {
+    if [ -n "${RADIO_PIO_DATA:-}" ] && _pv=$(devmem "$RADIO_PIO_DATA" 32 2>/dev/null); then
+        echo "enable $(( (_pv >> ${RADIO_PIO_EN_BIT:-11}) & 1 )), reset $(( (_pv >> ${RADIO_PIO_RST_BIT:-17}) & 1 )) (PIO $RADIO_PIO_DATA)"
+    else
+        echo "unknown (no devmem readback)"
+    fi
+}
+
+sdio_ids() {
+    for f in "$SYS"/bus/sdio/devices/*; do
+        [ -r "$f/vendor" ] || continue
+        echo "${f##*/} $(cat "$f/vendor"):$(cat "$f/device")"
+    done
+}
+
+loaded() { mod_loaded "$1"; }
+
+# assoc IF: the station's association, when iw is there ("not associated" / "associated with ... SSID x")
+assoc() {
+    command -v iw > /dev/null 2>&1 || return 0
+    _li=$(iw dev "$1" link 2>/dev/null)
+    case $_li in
+        Connected*) echo "associated with $(echo "$_li" | sed -n 's/^Connected to \([0-9a-f:]*\).*/\1/p'), SSID $(echo "$_li" | sed -n 's/^[[:space:]]*SSID: //p')" ;;
+        *) echo "not associated (wifi-connect <ssid> [psk])" ;;
+    esac
+}
+
+wanted() { cat "$STATE" 2>/dev/null; }
+
+# The bt-attach holder: the pid file `up` wrote, checked against the process (never trusted blindly).
+holder() {
+    _hp=$(cat "$PIDF" 2>/dev/null)
+    case $_hp in
+        '' | *[!0-9]*) ;;
+        *) if [ "$(cat "/proc/$_hp/comm" 2>/dev/null)" = bt-attach ]; then echo "$_hp"; return 0; fi ;;
+    esac
+    pgrep -x bt-attach 2>/dev/null | head -n 1
+}
+
+# dmesg since this run's marker: the log buffer keeps every earlier run's lines.
+MARK=
+mark() {
+    MARK="radio $1 start $(cut -d' ' -f1 /proc/uptime 2>/dev/null) pid $$"
+    echo "<6>$MARK" > /dev/kmsg 2>/dev/null || MARK=
+}
+since() { if [ -n "$MARK" ]; then dmesg | awk -v m="$MARK" 'f; index($0, m) { f = 1 }'; else dmesg; fi; }
+# the BT line setting the bsp patch table configured (patches-ours-aic8800 0005, KERN_INFO): this run's line,
+# else the last one in the buffer (modules loaded by an earlier run), else the radio.conf fallback
+bt_line() {
+    _bl=$(since | sed -n "s/.*bt $1\[[0-9]*\]:\([0-9]*\).*/\1/p" | tail -n 1)
+    [ -n "$_bl" ] || _bl=$(dmesg | sed -n "s/.*bt $1\[[0-9]*\]:\([0-9]*\).*/\1/p" | tail -n 1)
+    echo "${_bl:-$2}"
+}
+
+hci_info() {   # hci_info hciN [up]: hciup's one line (HCIDEVUP first with "up"); bt-attach where there is no hciup
+    if command -v hciup > /dev/null 2>&1; then
+        if [ "${2:-}" = up ]; then hciup "$1" 2>&1; else hciup -i "$1" 2>&1; fi
+    elif [ "${2:-}" = up ]; then
+        bt-attach up "${1#hci}" 2>&1
+    else
+        echo "$1: present (no hciup in this image)"
+    fi
+}
+
+status() {
+    say "module power: $(power)"
+    if [ -e "$HOSTDRV/$HOST" ]; then say "MMC host $HOST: bound"; else say "MMC host $HOST: not bound"; fi
+    ids=$(sdio_ids)
+    say "SDIO functions: ${ids:-none}"
+    m=
+    for x in $MODS; do loaded "$x" && m="$m $x"; done
+    say "radio modules loaded:${m:- none}"
+    for i in $(wifs); do
+        say "wireless interface $i: $(ifstate "$i"), $(cat "$SYS/class/net/$i/address")"
+        a=$(assoc "$i")
+        [ -n "$a" ] && say "  $i: $a"
+        [ -s "$RUN/wpa_supplicant-$i.pid" ] && say "  $i: wpa_supplicant running (wifi-connect --status -i $i)"
+    done
+    [ -n "$(wifs)" ] || say "wireless interfaces: none; $(radio_off_hint)"
+    for h in $(hcis); do say "$(hci_info "$h")"; done
+    hp=$(holder)
+    say "Bluetooth: H4 on ${BT_UART:-/dev/ttyS1} via bt-attach, holder ${hp:-none}"
+    say "wanted: $(wanted || :)$( [ -s "$STATE" ] || echo none)"
+    command -v radio-id > /dev/null 2>&1 && say "identity: $(radio-id all 2>/dev/null | tr '\n' ' ')"
+}
+
+up() {
+    set_=$1
+    mark "up $set_"
+    if [ ! -e "$HOSTDRV/$HOST" ]; then
+        if [ -d "$HOSTDRV" ]; then
+            echo "$HOST" > "$HOSTDRV/bind" 2>/dev/null || { say "binding $HOST to $HOSTMOD failed (dmesg)"; return 1; }
+        else
+            mod_load "$HOSTMOD" || { say "loading $HOSTMOD failed"; return 1; }
+        fi
+        n=0
+        while [ ! -e "$HOSTDRV/$HOST" ] && [ "$n" -lt 30 ]; do   # the probe is asynchronous
+            usleep 100000
+            n=$((n + 1))
+        done
+        [ -e "$HOSTDRV/$HOST" ] || { say "MMC host $HOST not bound 3 s after loading $HOSTMOD (dmesg); 'radio down' unloads it"; return 1; }
+    fi
+    n=0
+    while [ -z "$(sdio_ids)" ] && [ "$n" -lt 60 ]; do
+        usleep 100000
+        n=$((n + 1))
+    done
+    say "module power: $(power)"
+    ids=$(sdio_ids)
+    [ -n "$ids" ] || { say "no SDIO card enumerated in 6 s (dmesg); 'radio down' powers the module off"; return 1; }
+    say "SDIO: $ids"
+    chip=
+    for id in $(echo "$ids" | while read -r _f vd; do echo "$vd"; done); do
+        case $id in
+            0xc8a1:0x0082 | 0xc8a1:0x0182) chip=aic8800d80 ;;
+        esac
+        [ -n "$chip" ] && break
+    done
+    case $chip in
+        aic8800d80)
+            fwdir=${AIC_FW:-$FW/aic8800d80}
+            say "AICSemi AIC8800D80: aic8800_bsp + aic8800_fdrv (firmware $fwdir)"
+            [ -s "$fwdir/fw_patch_table_8800d80_u02.bin" ] || say "firmware $fwdir/fw_patch_table_8800d80_u02.bin is missing: the driver will fail"
+            wmac=$(radio-id wifi 2>/dev/null)
+            bmac=$(radio-id bt 2>/dev/null)
+            if ! loaded aic8800_bsp; then
+                mod_load aic8800_bsp aic_fw_path="$fwdir" || { say "loading aic8800_bsp failed"; return 1; }
+            fi
+            if ! loaded aic8800_fdrv; then
+                # shellcheck disable=SC2086  # the parameter is absent without an identity
+                mod_load aic8800_fdrv ${wmac:+aic_mac=$wmac} || { say "loading aic8800_fdrv failed"; return 1; }
+            fi
+            ;;
+        *)
+            say "unknown radio ($ids): no driver loaded; the module stays powered, 'radio down' switches it off"
+            return 1
+            ;;
+    esac
+    n=0
+    while [ -z "$(wifs)" ] && [ "$n" -lt 20 ]; do
+        usleep 500000
+        n=$((n + 1))
+    done
+    [ -n "$(wifs)" ] || say "no wireless interface appeared (dmesg: firmware download?)"
+    for i in $(wifs); do
+        a=$(cat "$SYS/class/net/$i/address")
+        [ -z "$wmac" ] || [ "$a" = "$wmac" ] || say "Wi-Fi: $i address $a differs from radio-id $wmac (aic_mac not honoured?)"
+        case $set_ in
+            wifi | both)
+                if ip link set dev "$i" up; then
+                    say "Wi-Fi: $i $(ifstate "$i"), $a; join a network: wifi-connect <ssid> [psk]"
+                else
+                    say "Wi-Fi: $i could not be set administratively up (dmesg)"
+                fi
+                ;;
+            *) say "Wi-Fi: $i $(ifstate "$i"), $a (radio up bt: left as it is)" ;;
+        esac
+    done
+    rc=0
+    case $set_ in
+        bt | both)
+            h=$(hcis | head -n 1)
+            if [ -z "$h" ]; then
+                baud=$(bt_line uart_baud "${BT_BAUD:-500000}")
+                flow=$(bt_line uart_flowctrl "${BT_FLOW:-1}")
+                if ! command -v bt-attach > /dev/null 2>&1; then
+                    say "Bluetooth: no bt-attach in this image: not attached"
+                    rc=1
+                elif [ ! -c "${BT_UART:-/dev/ttyS1}" ]; then
+                    say "Bluetooth: no ${BT_UART:-/dev/ttyS1}: not attached"
+                    rc=1
+                else
+                    say "Bluetooth: bt-attach on ${BT_UART:-/dev/ttyS1}, $baud baud, flow control $flow${bmac:+, BD address $bmac}"
+                    bt-attach -d "${BT_UART:-/dev/ttyS1}" -b "$baud" -f "$flow" -r "${BT_RETRIES:-20}" -i "${BT_RETRY_MS:-500}" \
+                        ${bmac:+-a "$bmac"} -D -p "$PIDF" > "$RUN/bt-attach.out" 2>&1
+                    brc=$?
+                    sed 's/^/radio:   /' "$RUN/bt-attach.out"
+                    n=0
+                    while [ -z "$(hcis)" ] && [ "$n" -lt 20 ]; do
+                        usleep 100000
+                        n=$((n + 1))
+                    done
+                    h=$(hcis | head -n 1)
+                    if [ "$brc" != 0 ] || [ -z "$h" ]; then
+                        say "Bluetooth: bt-attach exit $brc (3 = no HCI_Reset reply, 4 = BD address refused, 5 = line discipline/HCIDEVUP; dmesg)"
+                        rc=1
+                    fi
+                fi
+            fi
+            if [ -n "$h" ]; then
+                # HCIDEVUP (already done by bt-attach, or for a controller left attached but down) is the kernel's
+                # HCI init; hciup prints the result: UP with the BD address the controller answered with.
+                bi=$(hci_info "$h" up)
+                say "Bluetooth: $bi"
+                case $bi in
+                    *"$h: UP,"* | *"$h up"*) ;;
+                    *) rc=1 ;;
+                esac
+                [ -z "$bmac" ] || case $bi in *"$bmac"*) ;; *bdaddr*) say "Bluetooth: BD address differs from radio-id $bmac" ;; esac
+                command -v bt-scan > /dev/null 2>&1 && say "Bluetooth: scan with bt-scan"
+            fi
+            ;;
+    esac
+    old=$(wanted)
+    case $old in "$set_" | both) new=$old ;; '') new=$set_ ;; *) new=both ;; esac
+    echo "$new" > "$STATE"
+    [ "$rc" = 0 ] || return 1
+    say "done, wanted: $new ('radio status', 'radio down')"
+}
+
+bt_down() {
+    for h in $(hcis); do
+        if command -v hciup > /dev/null 2>&1; then hciup -d "$h" > /dev/null 2>&1; else bt-attach down "${h#hci}" > /dev/null 2>&1; fi
+    done
+    hp=$(holder)
+    while [ -n "$hp" ]; do
+        kill -TERM "$hp" 2>/dev/null || break
+        n=0
+        while [ -d "/proc/$hp" ] && [ "$n" -lt 30 ]; do usleep 100000; n=$((n + 1)); done
+        [ -d "/proc/$hp" ] && { say "bt-attach holder $hp ignored SIGTERM"; break; }
+        hp=$(holder)
+    done
+    rm -f "$PIDF"
+    n=0
+    while [ -n "$(hcis)" ] && [ "$n" -lt 30 ]; do usleep 100000; n=$((n + 1)); done
+    [ -z "$(hcis)" ] || { say "HCI device still present: $(hcis | tr '\n' ' ')"; return 1; }
+    return 0
+}
+
+down() {
+    set_=$1
+    rc=0
+    case $set_ in bt | both) bt_down || rc=1 ;; esac
+    case $set_ in
+        wifi | both)
+            # wifi-connect's daemons first: a wpa_supplicant/udhcpc left on an interface that disappears
+            command -v wifi-connect > /dev/null 2>&1 && wifi-connect --stop > /dev/null 2>&1
+            for i in $(wifs); do ip link set dev "$i" down 2>/dev/null; done
+            ;;
+    esac
+    # still wanted: the state minus this set, and anything visibly in use (an interface someone set up, an HCI
+    # device that would not go)
+    w=0 b=0
+    case $(wanted) in wifi | both) w=1 ;; esac
+    case $(wanted) in bt | both) b=1 ;; esac
+    case $set_ in wifi) w=0 ;; bt) b=0 ;; both) w=0 b=0 ;; esac
+    for i in $(wifs); do
+        fl=$(cat "$SYS/class/net/$i/flags" 2>/dev/null)
+        [ -n "$fl" ] && [ $((fl & 1)) -eq 1 ] && w=1
+    done
+    [ -n "$(hcis)" ] && b=1
+    if [ "$w" = 1 ] || [ "$b" = 1 ]; then
+        if [ "$w" = 1 ] && [ "$b" = 1 ]; then new=both; elif [ "$w" = 1 ]; then new=wifi; else new=bt; fi
+        echo "$new" > "$STATE"
+        say "modules stay: $new still wanted"
+        return "$rc"
+    fi
+    pass=0
+    while [ "$pass" -lt 3 ]; do
+        for m in $MODS; do loaded "$m" && rmmod "$m" 2>/dev/null; done
+        pass=$((pass + 1))
+    done
+    if [ -e "$HOSTDRV/$HOST" ]; then
+        echo "$HOST" > "$HOSTDRV/unbind" 2>/dev/null && say "MMC host $HOST unbound (its driver is built in or still in use)"
+    fi
+    rm -f "$STATE"
+    left=
+    for m in $MODS; do loaded "$m" && left="$left $m"; done
+    [ -n "$left" ] && say "still loaded:$left"
+    say "module power: $(power)"
+    ids=$(sdio_ids)
+    [ -z "$ids" ] || { say "SDIO card still present: $ids"; return 1; }
+    [ "$rc" = 0 ] || return 1
+    say "radio off"
+}
+
+cmd=${1:-}
+case ${0##*/} in
+    radio-up) cmd=up ;;
+    radio-down) cmd=down ;;
+    *) [ $# -gt 0 ] && shift ;;
+esac
+case ${1:-both} in wifi | bt | both) ;; *) usage ;; esac
+[ $# -le 1 ] || usage
+case $cmd in
+    up) up "${1:-both}" ;;
+    down) down "${1:-both}" ;;
+    status) [ $# -eq 0 ] || usage; status ;;
+    *) usage ;;
+esac

@@ -1,0 +1,37 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] usb: gadget: f_ncm: make the NTB aggregation window a module parameter
+
+An NTB is flushed 300 us after its first datagram. On a PIO-bound link that sends a 1448-byte
+segment every ~500 us (C2Air, 22 Mbit/s board->host at 100 % CPU, 341 bytes per interrupt) every NTB
+ends up carrying one datagram, so the 16 KB skb, NDP, timer, request, completion and softirq are paid
+per segment and the link cannot leave that regime. tx_timeout_us (default 300, the mainline value)
+lets the window be tuned at run time through /sys/module/usb_f_ncm/parameters/tx_timeout_us.
+---
+--- a/drivers/usb/gadget/function/f_ncm.c
++++ b/drivers/usb/gadget/function/f_ncm.c
+@@ -105,6 +105,16 @@
+ 
+ /* Delay for the transmit to wait before sending an unfilled NTB frame. */
+ #define TX_TIMEOUT_NSECS	300000
++/*
++ * C2Air: the window is tunable at run time (usb_f_ncm.tx_timeout_us on the command line, or
++ * /sys/module/usb_f_ncm/parameters/tx_timeout_us). On a slow PIO link the datagrams arrive further
++ * apart than 300 us, every NTB then carries a single datagram and the per-NTB cost (16 KB skb,
++ * NDP, timer, request, completion, softirq) is paid per packet; a longer window lets the NTBs fill.
++ * Default = mainline's 300 us.
++ */
++static unsigned int tx_timeout_us = TX_TIMEOUT_NSECS / NSEC_PER_USEC;
++module_param(tx_timeout_us, uint, 0644);
++MODULE_PARM_DESC(tx_timeout_us, "NTB aggregation window in microseconds (default 300)");
+ 
+ /*
+  * Although max mtu as dictated by u_ether is 15412 bytes, setting
+@@ -1092,7 +1102,7 @@
+ 			/* Note: we skip opts->next_ndp_index */
+ 
+ 			/* Start the timer. */
+-			hrtimer_start(&ncm->task_timer, TX_TIMEOUT_NSECS,
++			hrtimer_start(&ncm->task_timer, (u64)tx_timeout_us * NSEC_PER_USEC,
+ 				      HRTIMER_MODE_REL_SOFT);
+ 		}
+ 

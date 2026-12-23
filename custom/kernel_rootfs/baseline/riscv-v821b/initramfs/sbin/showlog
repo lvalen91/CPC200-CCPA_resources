@@ -1,0 +1,19 @@
+#!/bin/sh
+# showlog: the persistent log. pstore/ramoops keeps 192 KiB at RAM 0x80f90000 (DT reserved-memory): the
+# kernel console mirror (console-ramoops-0), userspace lines written to /dev/pmsg0 (pmsg-ramoops-0) and
+# dmesg/oops records (dmesg-ramoops-N). It survives soft recovery (usb-renum, daemon restarts) by
+# construction; whether it survives a watchdog/warm reset depends on boot0 leaving that RAM alone:
+# the test is `echo "marker $(cat /proc/uptime)" > /dev/pmsg0; wdt-test reset`, then `showlog` after
+# the reboot (docs/kernel.md 4e). Read-only; `logsave` copies it to flash on explicit request.
+P=/sys/fs/pstore
+grep -q " $P " /proc/mounts || mount -t pstore pstore $P 2>/dev/null
+echo "== $P: $(ls $P 2>/dev/null | wc -l) record(s) from previous boots"
+for f in $P/*; do
+    [ -f "$f" ] || continue
+    echo "---- $f ($(stat -c%s "$f") B, first/last lines)"
+    sed -n '1,8p' "$f"; echo "   ..."; tail -n 8 "$f"
+done
+echo "== this boot: dmesg has $(dmesg | wc -l) lines; /dev/pmsg0 $( [ -c /dev/pmsg0 ] && echo present || echo missing )"
+echo "whole record (a dmesg-ramoops-N holds the last 32 KiB of an oops/panic, frames symbolized since iter11): cat $P/NAME"
+echo "write a marker for the next boot:  echo \"marker \$(cat /proc/uptime)\" > /dev/pmsg0"
+echo "clear old records (RAM only):      rm -f $P/*"

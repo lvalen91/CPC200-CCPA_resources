@@ -1,0 +1,129 @@
+From: C2Air build <c2air@build>
+Subject: [PATCH] jffs2: zlib: allocate the deflate workspace on first use, skip deflate with CMODE_NONE
+
+jffs2_zlib_init() vmalloc()s the deflate workspace, zlib_deflate_workspacesize
+(MAX_WBITS, MAX_MEM_LEVEL) = about 390 KiB, at boot, even on a system that only
+reads zlib nodes or writes with JFFS2_CMODE_NONE. Allocate it under
+deflate_mutex on the first compress call instead (a failed allocation makes
+that compress fail, so the node is stored uncompressed, as any compressor
+failure does). With JFFS2_CMODE_NONE the compressor is never asked, so the
+Kconfig no longer selects ZLIB_DEFLATE there and compress() reports failure
+without it; decompression (ZLIB_INFLATE) is unchanged.
+
+C2Air: the UDISK partition holds 9 zlib-compressed inode nodes (read path
+needed), the jffs2 logo area persists tiny configuration (uncompressed is
+fine); measured in docs/kernel.md, iteration 9.
+---
+diff --git a/fs/jffs2/Kconfig b/fs/jffs2/Kconfig
+--- a/fs/jffs2/Kconfig
++++ b/fs/jffs2/Kconfig
+@@ -113,7 +113,8 @@
+ config JFFS2_ZLIB
+ 	bool "JFFS2 ZLIB compression support" if JFFS2_COMPRESSION_OPTIONS
+ 	select ZLIB_INFLATE
+-	select ZLIB_DEFLATE
++	# with JFFS2_CMODE_NONE nothing is ever compressed: read support only
++	select ZLIB_DEFLATE if !JFFS2_CMODE_NONE
+ 	depends on JFFS2_FS
+ 	default y
+ 	help
+diff --git a/fs/jffs2/compr_zlib.c b/fs/jffs2/compr_zlib.c
+--- a/fs/jffs2/compr_zlib.c
++++ b/fs/jffs2/compr_zlib.c
+@@ -31,7 +31,7 @@
+ 	*/
+ #define STREAM_END_SPACE 12
+ 
+-static DEFINE_MUTEX(deflate_mutex);
++static __maybe_unused DEFINE_MUTEX(deflate_mutex);	/* unused without ZLIB_DEFLATE */
+ static DEFINE_MUTEX(inflate_mutex);
+ static z_stream inf_strm, def_strm;
+ 
+@@ -40,20 +40,15 @@
+ #include <linux/init.h>
+ #include <linux/mutex.h>
+ 
++/*
++ * Only the inflate workspace is needed to read; the deflate one (about 390 KiB
++ * for MAX_WBITS/MAX_MEM_LEVEL) is allocated on the first compress call.
++ */
+ static int __init alloc_workspaces(void)
+ {
+-	def_strm.workspace = vmalloc(zlib_deflate_workspacesize(MAX_WBITS,
+-							MAX_MEM_LEVEL));
+-	if (!def_strm.workspace)
+-		return -ENOMEM;
+-
+-	jffs2_dbg(1, "Allocated %d bytes for deflate workspace\n",
+-		  zlib_deflate_workspacesize(MAX_WBITS, MAX_MEM_LEVEL));
+ 	inf_strm.workspace = vmalloc(zlib_inflate_workspacesize());
+-	if (!inf_strm.workspace) {
+-		vfree(def_strm.workspace);
++	if (!inf_strm.workspace)
+ 		return -ENOMEM;
+-	}
+ 	jffs2_dbg(1, "Allocated %d bytes for inflate workspace\n",
+ 		  zlib_inflate_workspacesize());
+ 	return 0;
+@@ -62,13 +57,32 @@
+ static void free_workspaces(void)
+ {
+ 	vfree(def_strm.workspace);
++	def_strm.workspace = NULL;
+ 	vfree(inf_strm.workspace);
+ }
++
++#if IS_ENABLED(CONFIG_ZLIB_DEFLATE)
++/* deflate_mutex held */
++static int alloc_deflate_workspace(void)
++{
++	if (def_strm.workspace)
++		return 0;
++	def_strm.workspace = vmalloc(zlib_deflate_workspacesize(MAX_WBITS,
++							MAX_MEM_LEVEL));
++	if (!def_strm.workspace)
++		return -ENOMEM;
++	jffs2_dbg(1, "Allocated %d bytes for deflate workspace\n",
++		  zlib_deflate_workspacesize(MAX_WBITS, MAX_MEM_LEVEL));
++	return 0;
++}
++#endif
+ #else
+ #define alloc_workspaces() (0)
+ #define free_workspaces() do { } while(0)
++#define alloc_deflate_workspace() (0)
+ #endif /* __KERNEL__ */
+ 
++#if IS_ENABLED(CONFIG_ZLIB_DEFLATE)
+ static int jffs2_zlib_compress(unsigned char *data_in,
+ 			       unsigned char *cpage_out,
+ 			       uint32_t *sourcelen, uint32_t *dstlen)
+@@ -80,6 +94,12 @@
+ 
+ 	mutex_lock(&deflate_mutex);
+ 
++	if (alloc_deflate_workspace()) {
++		pr_warn("no memory for the deflate workspace\n");
++		mutex_unlock(&deflate_mutex);
++		return -1;
++	}
++
+ 	if (Z_OK != zlib_deflateInit(&def_strm, 3)) {
+ 		pr_warn("deflateInit failed\n");
+ 		mutex_unlock(&deflate_mutex);
+@@ -137,6 +157,15 @@
+ 	mutex_unlock(&deflate_mutex);
+ 	return ret;
+ }
++#else
++/* JFFS2_CMODE_NONE never asks; a failed compress stores the node as is */
++static int jffs2_zlib_compress(unsigned char *data_in,
++			       unsigned char *cpage_out,
++			       uint32_t *sourcelen, uint32_t *dstlen)
++{
++	return -1;
++}
++#endif
+ 
+ static int jffs2_zlib_decompress(unsigned char *data_in,
+ 				 unsigned char *cpage_out,

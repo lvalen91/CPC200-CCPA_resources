@@ -1,0 +1,54 @@
+#!/bin/sh
+# usb-perf [tx|rx|both] [MB]: USB NCM throughput with the counters that explain it (docs/kernel.md "USB
+# performance"). Needs the host side: on the Mac, for the board->Mac direction run first
+#     nc -l 5001 > /dev/null
+# and for Mac->board run (after this script printed "listening")
+#     dd if=/dev/zero bs=1m count=MB | nc 10.0.0.1 5001
+# Prints Mbit/s, musb interrupts per KB, NET_TX/NET_RX softirqs, CPU idle %, usb0 mtu/txqueuelen, qmult.
+# Mac side: use tools/usb_perf_mac.py (python3) rather than macOS nc, whose receiver shrinks its reads to
+# 2-5 KB and makes board->Mac look like 1000 Mbit/s:
+#     python3 tools/usb_perf_mac.py recv            (board -> Mac: prints bytes, seconds, Mbit/s on the Mac)
+#     python3 tools/usb_perf_mac.py send 10.0.0.1 32   (Mac -> board, after this script says listening)
+# Board address NCM_IP, host default = the first address of NCM_POOL (/etc/usb.conf); HOST=... overrides.
+[ -r /etc/usb.conf ] && . /etc/usb.conf   # NCM_IP, NCM_POOL; before MODE below (the file sets MODE too)
+MODE=${1:-tx}; MB=${2:-32}
+# the host = the usb0 neighbour the kernel has resolved (the telnet session's peer), else the pool's first address.
+# (iter16 matched text in udhcpd.leases, which is binary: it never found the host. No dumpleases in the f-io BusyBox.)
+HOST=${HOST:-$(awk '$6 == "usb0" && $3 == "0x2" {print $1; exit}' /proc/net/arp 2>/dev/null)}
+NCM_POOL=${NCM_POOL:-10.0.0.100 10.0.0.199}; HOST=${HOST:-${NCM_POOL%% *}}
+G=/sys/kernel/config/usb_gadget/c2air
+counters() {   # prints: musb_irqs net_tx net_rx cpu_idle cpu_total
+    irq=$(awk '/musb/ {s=0; for (i=2;i<NF;i++) if ($i ~ /^[0-9]+$/) s+=$i; print s; exit}' /proc/interrupts)
+    tx=$(awk '/NET_TX/ {print $2}' /proc/softirqs); rx=$(awk '/NET_RX/ {print $2}' /proc/softirqs)
+    set -- $(sed -n 's/^cpu  //p' /proc/stat)
+    echo "${irq:-0} ${tx:-0} ${rx:-0} $4 $(( $1 + $2 + $3 + $4 + $5 + $6 + $7 ))"
+}
+report() {   # report LABEL BYTES T0 T1 "before" "after"
+    set -- "$1" "$2" "$3" "$4" $5 $6
+    dt=$(( $4 - $3 )); [ $dt -gt 0 ] || dt=1
+    mbit=$(( $2 * 8 / dt / 1000 ))      # times are in ms
+    dirq=$(( ${10} - $5 )); dtx=$(( ${11} - $6 )); drx=$(( ${12} - $7 )); didle=$(( ${13} - $8 )); dtot=$(( ${14} - $9 ))
+    [ $dtot -gt 0 ] || dtot=1
+    echo "$1: $2 B in $dt ms = $mbit Mbit/s; musb irqs $dirq ($(( $2 / (dirq > 0 ? dirq : 1) )) B/irq); NET_TX $dtx NET_RX $drx; cpu idle $(( 100 * didle / dtot ))%"
+}
+now() { read -r s _ < /proc/uptime; echo "${s%.*}${s#*.}0" | sed 's/^0*//'; }   # ms (uptime has 2 decimals)
+echo "== ncm tx_timeout_us $(cat /sys/module/usb_f_ncm/parameters/tx_timeout_us 2>/dev/null) (set: echo 2000 > /sys/module/usb_f_ncm/parameters/tx_timeout_us)"
+echo "== usb0: mtu $(cat /sys/class/net/usb0/mtu 2>/dev/null) txqueuelen $(cat /sys/class/net/usb0/tx_queue_len 2>/dev/null) qmult $(cat $G/functions/ncm.usb0/qmult 2>/dev/null) max_segment_size $(cat $G/functions/ncm.usb0/max_segment_size 2>/dev/null) host $HOST"
+echo "== cpu pll raw (CCU 0x42001000, decode offline, UNVERIFIED layout): $(devmem 0x42001000 32 2>/dev/null)"
+BYTES=$(( MB * 1048576 ))
+if [ $MODE = tx ] || [ $MODE = both ]; then
+    echo "-- board -> host: the host must be running: nc -l 5001 > /dev/null"
+    B=$(counters); T0=$(now)
+    dd if=/dev/zero bs=65536 count=$(( MB * 16 )) 2>/dev/null | nc $HOST 5001
+    T1=$(now); A=$(counters)
+    report "board->host" $BYTES $T0 $T1 "$B" "$A"
+fi
+if [ $MODE = rx ] || [ $MODE = both ]; then
+    echo "-- host -> board: listening on :5001, now run on the host: dd if=/dev/zero bs=1m count=$MB | nc ${NCM_IP:-10.0.0.1} 5001"
+    B=$(counters); T0=$(now)
+    nc -l -p 5001 > /dev/null
+    T1=$(now); A=$(counters)
+    echo "(received whatever the host sent; the Mbit/s below assumes $MB MB)"
+    report "host->board" $BYTES $T0 $T1 "$B" "$A"
+fi
+echo "interpretation: ~420 B/irq = one interrupt per 512-byte USB packet (PIO musb); idle 0% = CPU-bound; compare runs after net-down; NCM_QMULT=20 net-up, NCM_MSS=8000 net-up (and the optional-usb-dpb image)"

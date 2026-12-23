@@ -1,0 +1,133 @@
+#!/bin/sh
+# radio-up wifi|bt|both: power the AIC8800D80 and bring the radio(s) up (docs/kernel.md 2 Radio; iteration 14).
+#   1. host: the SDIO host driver sunxi-mmc is a module since iteration 14 (nothing probes 44021000.mmc at
+#      boot: the chip stays unpowered from the regulator/pwrseq probes on, no probe wait in kernel_init).
+#      insmod it (its probe is asynchronous: wait for the device to bind), or bind the device when the driver
+#      is built in and unbound: regulator PD11 (200 ms) + pwrseq PD17 (100 ms) + rescan; wait for the card.
+#   2. insmod aic8800_bsp, then ALWAYS aic8800_fdrv with aic_mac=<stable MAC> (radio-id): in the 0509 SDK the
+#      fdrv's init is what runs aicbsp_set_subsys(AIC_WIFI) = SDIO function init + firmware download, BT patch
+#      table included (aic_bsp_main.c calls it from the bsp only under CONFIG_PLATFORM_ROCKCHIP); the bsp alone
+#      leaves the BT core without firmware (iter13: "no HCI_Reset reply"). wlan0 appears either way and is set
+#      administratively up only for wifi|both (WIFI_UP=1); for bt alone it stays down: no scan, no AP, the
+#      BT-only state. The "bt uart_baud" / "bt uart_flowctrl" lines (ours 0005) come with the fdrv's init.
+#   3. for bt|both: bt-attach on BT_UART at that baud/flow: HCI_Reset readiness retries, the vendor
+#      Write_BD_ADDR with the stable BD address (radio-id), H4 line discipline, HCIDEVUP, a detached holder;
+#      then Read_Local_Name + `hcitool dev` as the health check.
+#   The set is added to /tmp/radio.state (wifi|bt|both = what is wanted; radio-down subtracts and powers the
+#   chip off once nothing is wanted). Every dmesg line quoted below is from this run only: a marker is
+#   written to /dev/kmsg first ("c2air radio-up ... start") and only the lines after it are reported.
+# Logs to /tmp/radio.log (uptime stamps) and the console. Exit: 0 ok, 1 usage, 2 host/power/card, 3 modules,
+# 4 wlan0, 5 BT attach; a later step failing leaves the earlier ones up (radio-status shows what is,
+# radio-down both cleans up).
+WHAT=$1
+case $WHAT in wifi|bt|both) ;; *) echo "usage: radio-up wifi|bt|both"; exit 1 ;; esac
+[ -r /etc/radio.conf ] && . /etc/radio.conf
+L=/tmp/radio.log; S=/tmp/radio.state; HOST=44021000.mmc; DRV=/sys/bus/platform/drivers/sunxi-mmc
+FW=${AIC_FW:-/lib/firmware/aic8800d80}   # AIC_FW=dir: another firmware set for a session (optional-fw0123)
+t() { read -r u _ < /proc/uptime; echo "$u"; }
+say() { echo "$(t) radio-up $WHAT: $*" | tee -a $L; }
+pd() { v=$(devmem 0x420000a0 32 2>/dev/null) || { echo "PD11=? PD17=?"; return; }; echo "PD11=$(( (v >> 11) & 1 )) PD17=$(( (v >> 17) & 1 ))"; }
+KV=$(uname -r); M=
+for d in /lib/modules/$KV /mnt/root/lib/modules/$KV; do [ -f $d/aic8800_bsp.ko ] && { M=$d; break; }; done
+[ -n "$M" ] || { say "no aic8800_bsp.ko under /lib/modules/$KV (flash + mount the test rootfs)"; exit 3; }
+[ -f $FW/fw_patch_table_8800d80_u02.bin ] || { say "no firmware in $FW"; exit 3; }
+command -v insmod > /dev/null 2>&1 || { say "no insmod applet (/mnt/root/bin/busybox missing?)"; exit 3; }
+T0=$(t)
+# dmesg marker: the log buffer keeps every earlier session's lines; only what follows the marker is this run's
+MARK="c2air radio-up $WHAT start $T0 pid $$"
+echo "<6>$MARK" > /dev/kmsg 2>/dev/null || MARK=
+since() { if [ -n "$MARK" ]; then dmesg | awk -v m="$MARK" 'f; index($0, m) { f = 1 }'; else dmesg; fi; }
+lines() { since | grep -E "$1" | tail -n "${2:-40}" | sed 's/^<[0-9]*>//; s/^\[[^]]*\] //' | tr '\n' '|'; }
+
+# 1. power: the host driver, the device bound, the card
+if [ ! -d $DRV ]; then
+    [ -f $M/sunxi-mmc.ko ] || { say "no SDIO host driver: sunxi-mmc is neither built in nor at $M/sunxi-mmc.ko"; exit 2; }
+    say "loading the SDIO host driver sunxi-mmc ($(pd) before)"
+    insmod $M/sunxi-mmc.ko || { say "sunxi-mmc insmod failed: $(lines 'sunxi-mmc|mmc|sunxi_mmc' 3)"; exit 2; }
+    n=0; until [ -e $DRV/$HOST ]; do n=$((n + 1)); [ $n -gt 30 ] && break; usleep 100000; done   # asynchronous probe
+    [ -e $DRV/$HOST ] && say "host $HOST bound after $n x 100 ms ($(pd))" || say "host $HOST not bound 3 s after insmod (dmesg | grep -i mmc)"
+fi
+if [ -e $DRV/$HOST ]; then
+    say "host $HOST bound ($(pd))"
+else
+    say "binding $HOST ($(pd) before)"
+    echo $HOST > $DRV/bind 2>/dev/null || { say "bind failed (dmesg | grep mmc)"; exit 2; }
+fi
+n=0
+until ls /sys/bus/sdio/devices 2>/dev/null | grep -q 'mmc0:'; do
+    n=$((n + 1)); [ $n -gt 60 ] && { say "no SDIO card after 6 s ($(pd); dmesg | grep -i mmc0)"; exit 2; }
+    usleep 100000
+done
+say "card $(ls /sys/bus/sdio/devices | tr '\n' ' ')after $n x 100 ms ($(pd))"
+
+# 2. modules: bsp, then the fdrv in every case (it loads the firmware, the BT patch table included)
+MF0=$(awk '/MemFree/ {print $2}' /proc/meminfo)
+WIFI=$(radio-id wifi 2>/dev/null); BT=$(radio-id bt 2>/dev/null)
+if grep -q '^aic8800_bsp ' /proc/modules; then
+    say "aic8800_bsp already loaded"
+else
+    TB=$(t)
+    insmod $M/aic8800_bsp.ko aic_fw_path=$FW || { say "bsp insmod failed: $(lines 'aic|sdio' 3)"; exit 3; }
+    say "aic8800_bsp loaded in $(awk "BEGIN{print $(t) - $TB}") s: $(lines 'RELEASE_DATE|aicbsp_init|aicbsp: ' 3)"
+fi
+if grep -q '^aic8800_fdrv ' /proc/modules; then
+    say "aic8800_fdrv already loaded"
+else
+    TF=$(t)
+    insmod $M/aic8800_fdrv.ko ${WIFI:+aic_mac=$WIFI} ${AIC_DBG:+aicwf_dbg_level=$AIC_DBG} || { say "fdrv insmod failed: $(lines 'aic|rwnx' 3)"; exit 3; }
+    n=0; until [ -d /sys/class/net/wlan0 ]; do n=$((n + 1)); [ $n -gt 100 ] && break; usleep 100000; done
+    say "aic8800_fdrv loaded in $(awk "BEGIN{print $(t) - $TF}") s (its init downloads the firmware and the BT patch table), wlan0 after $n x 100 ms: $(lines 'firmware version|bt patch version|bt btmode|bt uart_baud|bt uart_flowctrl|wlan MAC|regulatory domain|SDIO clock')"
+fi
+[ -d /sys/class/net/wlan0 ] || { say "no wlan0 (dmesg | grep -i rwnx)"; exit 4; }
+# the BT line settings the firmware was configured with (ours 0005, KERN_INFO): this run's lines, else the last
+# ones in the buffer (the modules were loaded by an earlier run), else /etc/radio.conf
+b=$(since | sed -n 's/.*bt uart_baud\[[0-9]*\]:\([0-9]*\).*/\1/p' | tail -n 1); [ -n "$b" ] || b=$(dmesg | sed -n 's/.*bt uart_baud\[[0-9]*\]:\([0-9]*\).*/\1/p' | tail -n 1); [ -n "$b" ] && BT_BAUD=$b
+f=$(since | sed -n 's/.*bt uart_flowctrl\[[0-9]*\]:\([0-9]*\).*/\1/p' | tail -n 1); [ -n "$f" ] || f=$(dmesg | sed -n 's/.*bt uart_flowctrl\[[0-9]*\]:\([0-9]*\).*/\1/p' | tail -n 1); [ -n "$f" ] && BT_FLOW=$f
+A=$(cat /sys/class/net/wlan0/address)
+if [ -n "$WIFI" ]; then
+    [ "$A" = "$WIFI" ] && say "wlan0 MAC $A = radio-id (stable)" || say "wlan0 MAC $A differs from radio-id $WIFI (aic_mac not honoured?)"
+else
+    say "wlan0 MAC $A (random default: radio-id found no identity)"
+fi
+if [ $WHAT != bt ]; then
+    if [ "${WIFI_UP:-1}" = 1 ]; then
+        ip link set wlan0 up 2>/dev/null || ifconfig wlan0 up
+        say "wlan0 up (operstate $(cat /sys/class/net/wlan0/operstate): 'down' until there is a carrier)"
+    else
+        say "wlan0 left down (WIFI_UP=0: hostapd/udhcpd bring it up)"
+    fi
+else
+    if [ $(( $(cat /sys/class/net/wlan0/flags) & 1 )) -eq 1 ]; then
+        say "wlan0 is up from an earlier radio-up wifi (kept)"
+    else
+        say "wlan0 left down: BT-only state (the fdrv runs for the BT core; no scan, no AP until radio-up wifi)"
+    fi
+fi
+say "RAM: MemFree $MF0 -> $(awk '/MemFree/ {print $2}' /proc/meminfo) kB"
+
+# 3. BT
+if [ $WHAT != wifi ]; then
+    if [ -d /sys/class/bluetooth/hci0 ]; then
+        say "hci0 already attached"
+    else
+        TA=$(t)
+        bt-attach -d "${BT_UART:-/dev/ttyS1}" -b "${BT_BAUD:-500000}" -f "${BT_FLOW:-1}" -r "${BT_RETRIES:-20}" -i "${BT_RETRY_MS:-500}" ${BT:+-a $BT} -D -p /tmp/bt-attach.pid > /tmp/bt-attach.out 2>&1
+        rc=$?; cat /tmp/bt-attach.out | tee -a $L   # (a pipe would hand us tee's status, not bt-attach's)
+        [ $rc -eq 0 ] && [ -d /sys/class/bluetooth/hci0 ] || { say "BT attach failed (bt-attach exit $rc: 3 = no HCI_Reset reply, 4 = BD address refused, 5 = ldisc/HCIDEVUP; dmesg | grep -i hci0)"; exit 5; }
+        say "hci0 attached ($(awk "BEGIN{print $(t) - $TA}") s, baud $BT_BAUD flow $BT_FLOW)"
+    fi
+    if command -v hcitool > /dev/null 2>&1; then
+        NAME=$(hcitool -i hci0 cmd 0x03 0x0014 2>&1 | tail -n +2 | tr -d '\n' | sed 's/  */ /g')
+        DEV=$(hcitool dev 2>/dev/null | sed -n 's/^[[:space:]]*hci0[[:space:]]*//p')
+        say "health: hcitool dev hci0 = ${DEV:-none}; Read_Local_Name reply: ${NAME:-none}"
+        [ -n "$BT" ] && { [ "$(echo "$DEV" | tr 'A-F' 'a-f')" = "$BT" ] && say "BD address $DEV = radio-id (stable)" || say "BD address $DEV differs from radio-id $BT"; }
+    else
+        say "health: hcitool missing (test rootfs); /sys/class/bluetooth: $(ls /sys/class/bluetooth | tr '\n' ' ')"
+    fi
+fi
+# what is wanted now = what was wanted before plus this set
+old=$(cat $S 2>/dev/null)
+case "$old" in "$WHAT"|both) new=$old ;; "") new=$WHAT ;; *) new=both ;; esac
+echo "$new" > $S
+say "done in $(awk "BEGIN{print $(t) - $T0}") s ($(pd)); wanted: $new"
+exit 0

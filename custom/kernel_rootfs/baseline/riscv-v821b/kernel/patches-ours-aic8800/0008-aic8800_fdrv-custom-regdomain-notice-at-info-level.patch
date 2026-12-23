@@ -1,0 +1,27 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] aic8800_fdrv: the custom-regdomain notice is information, not an error
+
+rwnx_custregd() runs on every load with the SDK default custregd=1 (REGULATORY_WIPHY_SELF_MANAGED +
+the driver's regdb, the mode the stock C2Air kernel runs too) and, when regulatory_set_wiphy_regd_sync()
+succeeds, prints a five-line "CAUTION: USING PERMISSIVE CUSTOM REGULATORY RULES" banner through
+wiphy_err() (KERN_ERR, on the console at loglevel 4). One wiphy_info() line with the country code
+instead; the failure branch keeps its wiphy_err().
+---
+diff -ruN a/aic8800_fdrv/rwnx_mod_params.c b/aic8800_fdrv/rwnx_mod_params.c
+--- a/aic8800_fdrv/rwnx_mod_params.c	2026-10-19 10:06:20
++++ b/aic8800_fdrv/rwnx_mod_params.c	2026-10-19 10:06:20
+@@ -1807,10 +1807,10 @@
+ #endif
+ 
+ 	else{
+-		wiphy_err(wiphy,"\n"
+-				  "*******************************************************\n"
+-				  "** CAUTION: USING PERMISSIVE CUSTOM REGULATORY RULES **\n"
+-				  "*******************************************************\n");
++		/* C2Air: this is the normal path (custregd defaults to true: the driver's own regdb, self-managed
++		 * wiphy), not an error; the banner was a KERN_ERR block on every load */
++		wiphy_info(wiphy, "custom regulatory domain %c%c applied by the driver (self-managed, driver regdb)\n",
++			   default_ccode[0], default_ccode[1]);
+ 	}
+ 	 rtnl_unlock();
+ #endif

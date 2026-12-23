@@ -1,0 +1,58 @@
+#!/bin/sh
+# usb-mode [ncm|ocbm [DELAY]]: switch the USB gadget between its two single-function compositions
+# (owner design: never both at once).
+#   ncm   ncm.usb0 only: maintenance link (usb0 NCM_IP = 10.0.0.1, udhcpd, telnet)
+#   ocbm  ffs.ocbm only: the production accessory shape; here /sbin/ffs-desc supplies the descriptors (one
+#         vendor interface FF/F0, bulk IN + bulk OUT) as a stand-in for the OCBM daemon and reports the
+#         hardware endpoints once the host configures the device (/tmp/ffs-desc.log)
+# No argument: print the current composition and the UDC state. The switch runs detached with DELAY s
+# (default 3) of grace, as usb-renum: the caller's NCM session dies at the unbind; everything is logged
+# with uptime stamps to /tmp/usb-mode.log. Revert = the other mode (from telnet after `usb-mode ncm`, or
+# from the UART console). The product daemon's MGMT_ENTER_NCM hook is exactly `usb-mode ncm`.
+# Endpoint map (hardware.md 8): ncm = ep1in bulk, ep1out bulk, ep2in interrupt; ocbm = ep1in/ep1out bulk.
+G=/sys/kernel/config/usb_gadget/c2air; L=/tmp/usb-mode.log; F=/dev/ffs-ocbm; FL=/tmp/ffs-desc.log
+UDC=$(cat $G/UDC 2>/dev/null); [ -n "$UDC" ] || UDC=$(ls /sys/class/udc 2>/dev/null | sed -n 1p)
+t() { cut -d' ' -f1 /proc/uptime; }
+current() { ls $G/configs/c.1 2>/dev/null | grep -v strings | tr '\n' ' '; }
+if [ $# -eq 0 ]; then
+    [ -d $G ] || { echo "usb-mode: no gadget (net-up first)"; exit 1; }
+    echo "functions: $(current)| udc: $(cat $G/UDC 2>/dev/null) state $(cat /sys/class/udc/$UDC/state 2>/dev/null); usb0 $(cat /sys/class/net/usb0/operstate 2>/dev/null); ffs-desc $(pgrep -f 'ffs-desc' > /dev/null 2>&1 && echo running || echo not running)"
+    exit 0
+fi
+[ -r /etc/usb.conf ] && . /etc/usb.conf   # NCM_* for ncm_net; before MODE below (the file sets MODE too)
+. /etc/ncm.sh
+MODE=$1; DELAY=${2:-3}
+case $MODE in ncm|ocbm) ;; *) echo "usage: usb-mode [ncm|ocbm [DELAY]]"; exit 1 ;; esac
+[ -d $G ] || { echo "usb-mode: no gadget (net-up first)"; exit 1; }
+if [ -z "$USB_MODE_BG" ]; then
+    USB_MODE_BG=1 setsid sh "$0" "$MODE" "$DELAY" > $L 2>&1 < /dev/null &
+    echo "usb-mode: switching to $MODE in $DELAY s (the current link drops); log: cat $L$( [ $MODE = ocbm ] && echo '; telnet is gone in ocbm mode, use the UART or usb-mode ncm from it')"
+    exit 0
+fi
+echo "$(t) usb-mode $MODE: from [$(current)] udc $UDC, delay $DELAY s"
+sleep "$DELAY"
+echo "$(t) unbind"; echo "" > $G/UDC
+# drop whatever is linked, stop the stand-in daemon
+rm -f $G/configs/c.1/ncm.usb0 $G/configs/c.1/ffs.ocbm
+pkill -f 'ffs-desc' 2>/dev/null; sleep 1; umount $F 2>/dev/null; rmdir $G/functions/ffs.ocbm 2>/dev/null
+case $MODE in
+    ncm)
+        mkdir -p $G/functions/ncm.usb0; ln -s $G/functions/ncm.usb0 $G/configs/c.1/
+        echo ncm > $G/configs/c.1/strings/0x409/configuration ;;
+    ocbm)
+        mkdir -p $G/functions/ffs.ocbm $F; ln -s $G/functions/ffs.ocbm $G/configs/c.1/
+        echo ocbm > $G/configs/c.1/strings/0x409/configuration
+        mount -t functionfs ocbm $F || echo "$(t) functionfs mount failed"
+        : > $FL; ffs-desc $F > $FL 2>&1 & sleep 1 ;;
+esac
+echo "$(t) rebind with [$(current)]"
+if echo "$UDC" > $G/UDC; then echo "$(t) bound"; else echo "$(t) BIND FAILED (dmesg | tail -n 5); recover: net-down; net-up"; exit 1; fi
+st=; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do sleep 1; st=$(cat /sys/class/udc/$UDC/state 2>/dev/null); [ "$st" = configured ] && break; done
+echo "$(t) udc state $st"
+if [ $MODE = ncm ]; then
+    ncm_net "$(t)"   # as net-up's: also after a MODE=ocbm boot, whose net-up wrote no udhcpd.conf (item 43)
+    echo "$(t) RESULT: $( [ "$st" = configured ] && echo "PASS, ncm mode: telnet $NCM_IP is back" || echo 'FAIL: host did not configure within 15 s' )"
+else
+    sleep 2; echo "$(t) ffs-desc:"; cat $FL
+    echo "$(t) RESULT: $( [ "$st" = configured ] && grep -q 'hardware endpoint address' $FL && echo 'PASS, ocbm mode: host configured, FFS endpoints assigned (see above)' || echo 'FAIL: not configured or no endpoint report' )"
+fi

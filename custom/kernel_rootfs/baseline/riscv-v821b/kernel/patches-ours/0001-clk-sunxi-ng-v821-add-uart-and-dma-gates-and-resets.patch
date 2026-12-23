@@ -1,0 +1,100 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] clk: sunxi-ng: v821: add the UART0/UART1 and DMA bus gates and resets
+
+Register and bit decoded from the stock kernel CCU descriptor table (hw_clks index: uart0 0x34,
+uart1 0x33, dma bus 0x39, dma mbus 0x51, dma mbus-en 0x63) and reset table (idx 14, 13, 19). The
+twi1/smhc1/spi1/spif/usb entries of the same tables reproduce every f-io value, which validates the
+decode. The UART gates are children of apb-spc (192 MHz), the baud reference the stock log reports.
+The DMA "mbus-en" gate (0x088 bit2), the third clock the stock DT gives the controller, is the parent
+of mbus-dma so a two-clock mainline driver opens both. See docs/kernel.md, CCU.
+---
+--- a/include/dt-bindings/clock/sun300i-v821-ccu.h
++++ b/include/dt-bindings/clock/sun300i-v821-ccu.h
+@@ -14,5 +14,11 @@
+ #define CLK_BUS_OTG		9
+ #define CLK_BUS_USB		10
+ #define CLK_MBUS_USB		11
++/* added for C2Air (stock CCU descriptor table, docs/kernel.md "CCU") */
++#define CLK_BUS_UART0		12
++#define CLK_BUS_UART1		13
++#define CLK_BUS_DMA		14
++#define CLK_MBUS_DMA		15
++#define CLK_MBUS_DMA_EN		16
+ 
+ #endif
+--- a/include/dt-bindings/reset/sun300i-v821-ccu.h
++++ b/include/dt-bindings/reset/sun300i-v821-ccu.h
+@@ -9,5 +9,9 @@
+ #define RST_USB_PHY		4
+ #define RST_BUS_OTG		5
+ #define RST_BUS_USB		6
++/* added for C2Air (stock reset table, docs/kernel.md "CCU") */
++#define RST_BUS_UART0		7
++#define RST_BUS_UART1		8
++#define RST_BUS_DMA		9
+ 
+ #endif
+--- a/drivers/clk/sunxi-ng/ccu-sun300i-v821.c
++++ b/drivers/clk/sunxi-ng/ccu-sun300i-v821.c
+@@ -36,6 +36,22 @@
+ 				  0, 4, 16, 2, 24, 3, BIT(31), 0);
+ 
+ static SUNXI_CCU_GATE(usb_24m_clk, "usb-24m", "dcxo", 0x07c, BIT(3), 0);
++/*
++ * C2Air additions. Register and bit from the stock kernel CCU descriptor table (hw_clks index ->
++ * ccu_gate: uart0 id 0x34, uart1 0x33, dma bus 0x39, dma mbus 0x51) and reset table (idx 14, 13, 19);
++ * the UART gates sit on apb-spc like twi1 (the 192 MHz baud reference the stock log reports).
++ */
++static SUNXI_CCU_GATE(bus_dma_clk, "bus-dma", "ahb", 0x080, BIT(9), 0);
++static SUNXI_CCU_GATE(bus_uart0_clk, "bus-uart0", "apb-spc", 0x080, BIT(15), 0);
++static SUNXI_CCU_GATE(bus_uart1_clk, "bus-uart1", "apb-spc", 0x080, BIT(16), 0);
++/*
++ * The stock DT hands the DMA controller three clocks: bus (0x080 bit9), "mbus-en" (0x088 bit2, stock id
++ * 0x63) and mbus (0x084 bit13). sun6i-dma takes two ("bus", "mbus"), so mbus-en is modelled as the
++ * parent of mbus-dma: enabling mbus-dma opens both gates. Register and bit from the same descriptor
++ * table (struct word 6 = reg, word 3 = enable mask) that reproduces every f-io value.
++ */
++static SUNXI_CCU_GATE(mbus_dma_en_clk, "mbus-dma-en", "ahb", 0x088, BIT(2), 0);
++static SUNXI_CCU_GATE(mbus_dma_clk, "mbus-dma", "mbus-dma-en", 0x084, BIT(13), 0);
+ static SUNXI_CCU_GATE(bus_usb_clk, "bus-usb", "ahb", 0x080, BIT(19), 0);
+ static SUNXI_CCU_GATE(bus_otg_clk, "bus-otg", "ahb", 0x080, BIT(20), 0);
+ static SUNXI_CCU_GATE(bus_spif_clk, "bus-spif", "ahb", 0x084, BIT(5), 0);
+@@ -58,10 +74,15 @@
+ 	&bus_spi1_clk.common,
+ 	&bus_smhc1_clk.common,
+ 	&bus_twi1_clk.common,
++	&bus_dma_clk.common,
++	&bus_uart0_clk.common,
++	&bus_uart1_clk.common,
++	&mbus_dma_en_clk.common,
++	&mbus_dma_clk.common,
+ };
+ 
+ static struct clk_hw_onecell_data sun300i_v821_hw_clks = {
+-	.num	= CLK_MBUS_USB + 1,
++	.num	= CLK_MBUS_DMA_EN + 1,
+ 	.hws	= {
+ 		[CLK_SPIF]		= &spif_clk.common.hw,
+ 		[CLK_BUS_SPIF]		= &bus_spif_clk.common.hw,
+@@ -75,6 +96,11 @@
+ 		[CLK_BUS_OTG]		= &bus_otg_clk.common.hw,
+ 		[CLK_BUS_USB]		= &bus_usb_clk.common.hw,
+ 		[CLK_MBUS_USB]		= &mbus_usb_clk.common.hw,
++		[CLK_BUS_UART0]		= &bus_uart0_clk.common.hw,
++		[CLK_BUS_UART1]		= &bus_uart1_clk.common.hw,
++		[CLK_BUS_DMA]		= &bus_dma_clk.common.hw,
++		[CLK_MBUS_DMA]		= &mbus_dma_clk.common.hw,
++		[CLK_MBUS_DMA_EN]	= &mbus_dma_en_clk.common.hw,
+ 	},
+ };
+ 
+@@ -86,6 +112,9 @@
+ 	[RST_USB_PHY]	= { 0x090, BIT(23) },
+ 	[RST_BUS_OTG]	= { 0x090, BIT(20) },
+ 	[RST_BUS_USB]	= { 0x090, BIT(19) },
++	[RST_BUS_UART0]	= { 0x090, BIT(15) },
++	[RST_BUS_UART1]	= { 0x090, BIT(16) },
++	[RST_BUS_DMA]	= { 0x090, BIT(9) },
+ };
+ 
+ static const struct sunxi_ccu_desc sun300i_v821_ccu_desc = {

@@ -1,0 +1,342 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] aic8800: build the V5.0_2026_0509 SDK driver against linux 7.2
+
+The friendlyarm 17b18a8 tree (AICSemi SDK V5.0_2026_0509_2195ae36) was last built against 6.12.
+Everything 7.2.10 rejects, with the upstream patch each hunk mirrors (radxa-pkg/aic8800 debian/patches,
+whose hunks are written for the 0123 tree layout and do not apply here; f-io aic8800-mainline/0002 for
+the wakelock):
+- MODULE_IMPORT_NS() takes a string (6.13; radxa fix-linux-6.13-build): aic_bsp_driver.c, rwnx_platform.c,
+  rwnx_main.c.
+- del_timer()/del_timer_sync()/from_timer() are gone (6.15/6.16; radxa fix-linux-6.15/6.16-build):
+  timer_delete(), timer_delete_sync(), timer_container_of() in rwnx_rx.c, rwnx_main.c, aicwf_sdio.c,
+  aicwf_tcp_ack.c. Plain replacement, no version guard: this tree only builds 7.2.x.
+- cfg80211_rx_spurious_frame() / cfg80211_rx_unexpected_4addr_frame() take a link_id (6.17; radxa
+  fix-linux-6.17-build): -1, as mac80211 passes for a non-MLO station.
+- set_wiphy_params() / set_tx_power() take a radio_idx (6.17; radxa fix-linux-6.17-build; the 0509 tree
+  already guards get_tx_power).
+- wakeup_source_create/add/remove/destroy() are no longer exported (f-io aic8800-mainline/0002):
+  rwnx_wakeup_init/deinit() go through wakeup_source_register/unregister(), which the file already wraps.
+Already in the 0509 tree and therefore not carried from the iter11 series: get_tx_power's radio_idx/link_id,
+the default log level LOGERROR (iter11's 0002), the 6.12 vmalloc include (f-io aic8800/0003, radxa
+fix-vmalloc-not-include: aic8800d80n_compat.c compiles without it on 7.2.10).
+---
+diff -ruN a/aic8800_bsp/aic_bsp_driver.c b/aic8800_bsp/aic_bsp_driver.c
+--- a/aic8800_bsp/aic_bsp_driver.c	2026-10-19 08:52:59
++++ b/aic8800_bsp/aic_bsp_driver.c	2026-10-19 09:58:48
+@@ -487,7 +487,7 @@
+ }
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
+-MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
++MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+ #endif
+ 
+ #define MD5(x) x[0],x[1],x[2],x[3],x[4],x[5],x[6],x[7],x[8],x[9],x[10],x[11],x[12],x[13],x[14],x[15]
+diff -ruN a/aic8800_fdrv/aicwf_sdio.c b/aic8800_fdrv/aicwf_sdio.c
+--- a/aic8800_fdrv/aicwf_sdio.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/aicwf_sdio.c	2026-10-19 09:58:48
+@@ -264,7 +264,7 @@
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
+ 		struct aic_sdio_dev *sdiodev = (struct aic_sdio_dev *) data;
+ #else
+-		struct aic_sdio_dev *sdiodev = from_timer(sdiodev, t, netif_timer);
++		struct aic_sdio_dev *sdiodev = timer_container_of(sdiodev, t, netif_timer);
+ #endif
+ 
+ 	if (!work_pending(&sdiodev->netif_work))
+@@ -318,7 +318,7 @@
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
+ 	struct aic_sdio_dev *sdiodev = (struct aic_sdio_dev *) data;
+ #else
+-	struct aic_sdio_dev *sdiodev = from_timer(sdiodev, t, tp_ctrl_timer);
++	struct aic_sdio_dev *sdiodev = timer_container_of(sdiodev, t, tp_ctrl_timer);
+ #endif
+ 
+ 	if (!work_pending(&sdiodev->tp_ctrl_work))
+@@ -1044,12 +1044,12 @@
+ 	}
+ 
+ #ifdef CONFIG_TEMP_CONTROL
+-	del_timer_sync(&sdiodev->tp_ctrl_timer);
++	timer_delete_sync(&sdiodev->tp_ctrl_timer);
+ 	cancel_work_sync(&sdiodev->tp_ctrl_work);
+ 
+ 	mod_timer(&sdiodev->tp_ctrl_timer, jiffies + msecs_to_jiffies(TEMP_GET_INTERVAL));
+ 
+-	del_timer_sync(&sdiodev->netif_timer);
++	timer_delete_sync(&sdiodev->netif_timer);
+ 	cancel_work_sync(&sdiodev->netif_work);
+ #endif
+ 
+@@ -1302,13 +1302,13 @@
+ #ifdef CONFIG_TEMP_CONTROL
+ 		if (timer_pending(&g_rwnx_plat->sdiodev->tp_ctrl_timer)) {
+ 			AICWFDBG(LOGINFO, "%s del tp_ctrl_timer\n", __func__);
+-			del_timer_sync(&g_rwnx_plat->sdiodev->tp_ctrl_timer);
++			timer_delete_sync(&g_rwnx_plat->sdiodev->tp_ctrl_timer);
+ 		}
+ 		cancel_work_sync(&g_rwnx_plat->sdiodev->tp_ctrl_work);
+ 
+ 		if (timer_pending(&g_rwnx_plat->sdiodev->netif_timer)) {
+ 			AICWFDBG(LOGINFO, "%s del netif_timer\n", __func__);
+-			del_timer_sync(&g_rwnx_plat->sdiodev->netif_timer);
++			timer_delete_sync(&g_rwnx_plat->sdiodev->netif_timer);
+ 		}
+ 		cancel_work_sync(&g_rwnx_plat->sdiodev->netif_work);
+ #endif
+@@ -2830,7 +2830,7 @@
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
+ 	struct aic_sdio_dev *sdiodev = (struct aic_sdio_dev *) data;
+ #else
+-	struct aic_sdio_dev *sdiodev = from_timer(sdiodev, t, timer);
++	struct aic_sdio_dev *sdiodev = timer_container_of(sdiodev, t, timer);
+ #endif
+ 
+ 	if (sdiodev->bus_if->state == BUS_DOWN_ST) {
+@@ -3027,7 +3027,7 @@
+ 	spin_lock_bh(&sdiodev->pwrctl_lock);
+ 	if (!duration) {
+ 		if (timer_pending(&sdiodev->timer))
+-			del_timer_sync(&sdiodev->timer);
++			timer_delete_sync(&sdiodev->timer);
+ 	} else {
+ 		sdiodev->active_duration = duration;
+ 		timeout = msecs_to_jiffies(sdiodev->active_duration);
+diff -ruN a/aic8800_fdrv/aicwf_tcp_ack.c b/aic8800_fdrv/aicwf_tcp_ack.c
+--- a/aic8800_fdrv/aicwf_tcp_ack.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/aicwf_tcp_ack.c	2026-10-19 09:59:50
+@@ -106,7 +106,7 @@
+ 		drop_msg = NULL;
+ 
+ 		write_seqlock_bh(&ack_m->ack_info[i].seqlock);
+-		del_timer(&ack_m->ack_info[i].timer);
++		timer_delete(&ack_m->ack_info[i].timer);
+ 		drop_msg = ack_m->ack_info[i].msgbuf;
+ 		ack_m->ack_info[i].msgbuf = NULL;
+ 		write_sequnlock_bh(&ack_m->ack_info[i].seqlock);
+@@ -375,7 +375,7 @@
+ 				//printk("%lx \n",ack_info->msgbuf);
+ 				drop_msg = ack_info->msgbuf;
+ 				ack_info->msgbuf = NULL;
+-				del_timer(&ack_info->timer);
++				timer_delete(&ack_info->timer);
+ 			}else{
+ 				//printk("msgbuf is NULL \n");
+ 			}
+@@ -409,7 +409,7 @@
+ 				   atomic_read(&ack_m->max_drop_cnt)))) {
+ 			ack_info->drop_cnt = 0;
+ 			ack_info->in_send_msg = new_msgbuf;
+-			del_timer(&ack_info->timer);
++			timer_delete(&ack_info->timer);
+ 		} else {
+ 			ret = 1;
+ 			ack_info->msgbuf = new_msgbuf;
+@@ -472,7 +472,7 @@
+ 			ack_info->drop_cnt = 0;
+ 			//send_msg = new_msgbuf;
+ 			ack_info->in_send_msg = new_msgbuf;
+-			del_timer(&ack_info->timer);
++			timer_delete(&ack_info->timer);
+ 		}else{
+ 			ret = 1;
+ 			ack_info->msgbuf = new_msgbuf;
+diff -ruN a/aic8800_fdrv/rwnx_main.c b/aic8800_fdrv/rwnx_main.c
+--- a/aic8800_fdrv/rwnx_main.c	2026-10-19 09:58:48
++++ b/aic8800_fdrv/rwnx_main.c	2026-10-19 09:58:48
+@@ -1767,7 +1767,7 @@
+ 	rwnx_vif = (struct rwnx_vif *)data;
+ 	rwnx_hw = rwnx_vif->rwnx_hw;
+ 	#else
+-	rwnx_hw = from_timer(rwnx_hw, t, p2p_alive_timer);
++	rwnx_hw = timer_container_of(rwnx_hw, t, p2p_alive_timer);
+ 	rwnx_vif = rwnx_hw->p2p_dev_vif;
+ 	#endif
+ 
+@@ -2212,7 +2212,7 @@
+ 	if (rwnx_vif == rwnx_hw->p2p_dev_vif) {
+ 		rwnx_hw->is_p2p_alive = 0;
+ 		if (timer_pending(&rwnx_hw->p2p_alive_timer)) {
+-			del_timer_sync(&rwnx_hw->p2p_alive_timer);
++			timer_delete_sync(&rwnx_hw->p2p_alive_timer);
+ 		}
+ 
+ 		if (rwnx_vif->up) {
+@@ -3575,7 +3575,7 @@
+ 	rwnx_vif->ap.start = false;
+ 	aicwf_nl_hook_deinit(rwnx_vif->ap.band, rwnx_vif->rwnx_hw->iface_idx);
+ 	if (timer_pending(&rwnx_vif->steer_timer))
+-		del_timer_sync(&rwnx_vif->steer_timer);
++		timer_delete_sync(&rwnx_vif->steer_timer);
+ 	cancel_work_sync(&rwnx_vif->steer_work);
+ #if 0
+ 	flush_workqueue(rwnx_vif->rsp_wq);
+@@ -3730,7 +3730,7 @@
+  *	have changed. The actual parameter values are available in
+  *	struct wiphy. If returning an error, no value should be changed.
+  */
+-static int rwnx_cfg80211_set_wiphy_params(struct wiphy *wiphy, u32 changed)
++static int rwnx_cfg80211_set_wiphy_params(struct wiphy *wiphy, int radio_idx, u32 changed)
+ {
+ 	return 0;
+ }
+@@ -3743,7 +3743,7 @@
+  *	always be %NULL unless the driver supports per-vif TX power
+  *	(as advertised by the nl80211 feature flag.)
+  */
+-static int rwnx_cfg80211_set_tx_power(struct wiphy *wiphy, struct wireless_dev *wdev,
++static int rwnx_cfg80211_set_tx_power(struct wiphy *wiphy, struct wireless_dev *wdev, int radio_idx,
+ 									  enum nl80211_tx_power_setting type, int mbm)
+ {
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+@@ -6003,7 +6003,7 @@
+ 	rwnx_vif = (struct rwnx_vif *)data;
+ 	rwnx_hw = rwnx_vif->rwnx_hw;
+ #else
+-	rwnx_hw = from_timer(rwnx_hw, t, pwrloss_timer);
++	rwnx_hw = timer_container_of(rwnx_hw, t, pwrloss_timer);
+ #endif
+ 	if (!work_pending(&rwnx_hw->pwrloss_work))
+ 		schedule_work(&rwnx_hw->pwrloss_work);
+@@ -6594,7 +6594,7 @@
+ 
+ #ifdef CONFIG_DYNAMIC_PWR
+ 	if(timer_pending(&rwnx_hw->pwrloss_timer)){
+-		del_timer_sync(&rwnx_hw->pwrloss_timer);}
++		timer_delete_sync(&rwnx_hw->pwrloss_timer);}
+ 	cancel_work_sync(&rwnx_hw->pwrloss_work);
+ #endif
+ 
+@@ -6603,7 +6603,7 @@
+ 		list_for_each_entry(defrag_ctrl, &rwnx_hw->defrag_list, list) {
+ 			list_del_init(&defrag_ctrl->list);
+ 			if (timer_pending(&defrag_ctrl->defrag_timer))
+-				del_timer_sync(&defrag_ctrl->defrag_timer);
++				timer_delete_sync(&defrag_ctrl->defrag_timer);
+ 			dev_kfree_skb(defrag_ctrl->skb);
+ 			kfree(defrag_ctrl);
+ 		}
+@@ -6735,7 +6735,7 @@
+ 
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
+-MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
++MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+ #endif
+ 
+ module_init(rwnx_mod_init);
+diff -ruN a/aic8800_fdrv/rwnx_platform.c b/aic8800_fdrv/rwnx_platform.c
+--- a/aic8800_fdrv/rwnx_platform.c	2026-10-19 09:58:48
++++ b/aic8800_fdrv/rwnx_platform.c	2026-10-19 09:58:48
+@@ -534,7 +534,7 @@
+ #endif
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0)
+-MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
++MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+ #endif
+ 
+ #if 0
+diff -ruN a/aic8800_fdrv/rwnx_rx.c b/aic8800_fdrv/rwnx_rx.c
+--- a/aic8800_fdrv/rwnx_rx.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/rwnx_rx.c	2026-10-19 09:58:48
+@@ -1694,7 +1694,7 @@
+ 	preorder_ctrl->enable = false;
+ 	spin_unlock_irqrestore(&preorder_ctrl->reord_list_lock, flags);
+ 	if (timer_pending(&preorder_ctrl->reord_timer))
+-		ret = del_timer_sync(&preorder_ctrl->reord_timer);
++		ret = timer_delete_sync(&preorder_ctrl->reord_timer);
+ 	cancel_work_sync(&preorder_ctrl->reord_timer_work);
+ 
+ 	return 0;
+@@ -1719,7 +1719,7 @@
+ 		if(preorder_ctrl->enable){
+ 			preorder_ctrl->enable = false;
+ 			if (timer_pending(&preorder_ctrl->reord_timer)) {
+-				ret = del_timer_sync(&preorder_ctrl->reord_timer);
++				ret = timer_delete_sync(&preorder_ctrl->reord_timer);
+ 			}
+ 			cancel_work_sync(&preorder_ctrl->reord_timer_work);
+ 		}
+@@ -1967,7 +1967,7 @@
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 0)
+ 	struct reord_ctrl *preorder_ctrl = (struct reord_ctrl *)data;
+ #else
+-	struct reord_ctrl *preorder_ctrl = from_timer(preorder_ctrl, t, reord_timer);
++	struct reord_ctrl *preorder_ctrl = timer_container_of(preorder_ctrl, t, reord_timer);
+ #endif
+ 
+ #if 0 //AIDEN
+@@ -2119,7 +2119,7 @@
+ 		}
+ 	} else {
+ 	if (timer_pending(&preorder_ctrl->reord_timer)) {
+-			ret = del_timer(&preorder_ctrl->reord_timer);
++			ret = timer_delete(&preorder_ctrl->reord_timer);
+ 	}
+ 	}
+ 	
+@@ -2222,7 +2222,7 @@
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
+ 	defrag_ctrl = (struct defrag_ctrl_info *)data;
+ #else
+-	defrag_ctrl = from_timer(defrag_ctrl, t, defrag_timer);
++	defrag_ctrl = timer_container_of(defrag_ctrl, t, defrag_timer);
+ #endif
+ 
+ 	printk("%s:%p\r\n", __func__, defrag_ctrl);
+@@ -2468,9 +2468,9 @@
+ 		rwnx_vif = rwnx_rx_get_vif(rwnx_hw, hw_rxhdr->flags_vif_idx);
+ 		if (rwnx_vif) {
+ #ifdef CONFIG_GKI
+-			rwnx_cfg80211_rx_spurious_frame(rwnx_vif->ndev, hdr->addr2, GFP_ATOMIC);
++			rwnx_cfg80211_rx_spurious_frame(rwnx_vif->ndev, hdr->addr2, -1, GFP_ATOMIC);
+ #else
+-            cfg80211_rx_spurious_frame(rwnx_vif->ndev, hdr->addr2, GFP_ATOMIC);
++            cfg80211_rx_spurious_frame(rwnx_vif->ndev, hdr->addr2, -1, GFP_ATOMIC);
+ #endif
+ 		}
+ 		goto end;
+@@ -2789,7 +2789,7 @@
+ 							skb_tmp = defrag_info->skb;
+ 							list_del_init(&defrag_info->list);
+ 							if (timer_pending(&defrag_info->defrag_timer)) {
+-								ret = del_timer(&defrag_info->defrag_timer);
++								ret = timer_delete(&defrag_info->defrag_timer);
+ 							}
+ 							kfree(defrag_info);
+ 							spin_unlock_bh(&rwnx_hw->defrag_lock);
+@@ -2846,7 +2846,7 @@
+ 													   sta->mac_addr, GFP_ATOMIC);
+ #else
+                     cfg80211_rx_unexpected_4addr_frame(rwnx_vif->ndev,
+-                                                       sta->mac_addr, GFP_ATOMIC);
++                                                       sta->mac_addr, -1, GFP_ATOMIC);
+ #endif
+ 				}
+ 			}
+diff -ruN a/aic8800_fdrv/rwnx_wakelock.c b/aic8800_fdrv/rwnx_wakelock.c
+--- a/aic8800_fdrv/rwnx_wakelock.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/rwnx_wakelock.c	2026-10-19 09:59:50
+@@ -11,18 +11,13 @@
+ 
+ struct wakeup_source *rwnx_wakeup_init(const char *name)
+ {
+-	struct wakeup_source *ws;
+-	ws = wakeup_source_create(name);
+-	wakeup_source_add(ws);
+-	return ws;
++	/* 7.x exports only wakeup_source_register/unregister (create/add/remove/destroy are internal) */
++	return rwnx_wakeup_register(NULL, name);
+ }
+ 
+ void rwnx_wakeup_deinit(struct wakeup_source *ws)
+ {
+-	if (ws && ws->active)
+-		__pm_relax(ws);
+-	wakeup_source_remove(ws);
+-	wakeup_source_destroy(ws);
++	rwnx_wakeup_unregister(ws);
+ }
+ 
+ struct wakeup_source *rwnx_wakeup_register(struct device *dev, const char *name)

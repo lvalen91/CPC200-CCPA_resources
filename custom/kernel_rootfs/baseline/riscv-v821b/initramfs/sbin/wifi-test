@@ -1,0 +1,18 @@
+#!/bin/sh
+# wifi-test: the iter1-12 check kept as a thin wrapper: `radio-up wifi` (host driver = power, aic8800_bsp,
+# aic8800_fdrv with the stable MAC, wlan0 up) followed by the summary the docs/kernel.md 8 check reads
+# (modules, RAM delta, the aic/sdio dmesg lines, netdevs, wlan0 MAC, iw dev, iw reg get). AIC_DBG=3 adds
+# the driver's INFO output, 15 the full chatter (aicwf_dbg_level). A radio already up is left as it is.
+# `radio-down wifi` afterwards powers the chip off unless BT is up (iteration 14: no bsp-only half state).
+MF0=$(awk '/MemFree/ {print $2}' /proc/meminfo)
+radio-up wifi; rc=$?
+echo "== modules =="; grep -E '^(aic8800|sunxi_mmc)' /proc/modules
+echo "== RAM: MemFree $MF0 kB before, $(awk '/MemFree/ {print $2}' /proc/meminfo) kB after (the difference is the driver + firmware, not its log level)"
+dmesg | grep -i -E "aic|rwnx|sdio|mmc0|wlan|bt " | tail -n 30
+echo "== netdevs =="; ip link 2>/dev/null || ifconfig -a
+if [ -d /sys/class/net/wlan0 ]; then
+    echo "wlan0 mac $(cat /sys/class/net/wlan0/address) (radio-id: $(radio-id wifi 2>/dev/null))"
+    command -v iw > /dev/null 2>&1 && { echo "== iw dev =="; iw dev; echo "== iw reg get =="; iw reg get | head -n 5; }
+fi
+echo "next: bt-test (= radio-up bt: attaches hci0) ; iw dev wlan0 scan | grep SSID ; radio-status ; radio-down wifi|both"
+exit $rc

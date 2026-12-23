@@ -1,0 +1,47 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] aic8800_bsp: the SDIO teardown's thread-stop and no-drvdata lines at KERN_DEBUG
+
+Every unload of the Wi-Fi driver (aic8800_fdrv's exit -> aicbsp_set_subsys(AIC_WIFI, AIC_PWR_OFF) ->
+aicbsp_sdio_exit() -> sdio_unregister_driver() -> aicbsp_sdio_remove()) logged three lines at KERN_ERR
+(iteration 13: 21 `<3>` lines over 7 radio cycles, nothing else at that level):
+  aicwf_sdio_bustx_thread / aicwf_sdio_busrx_thread "sdio bustx/busrx thread stop": the kthread's normal exit
+  when aicwf_bus_deinit() / aicwf_rx_deinit() call kthread_stop();
+  aicwf_sdio_func_deinit "bus_if is null": dev_get_drvdata() of the SDIO function is NULL by then because the
+  fdrv binds the same function (aicwf_sdio mmc0:ce42:1) and its own teardown clears that drvdata
+  (aicwf_sdio.c, dev_set_drvdata(&func->dev, NULL)) before the bsp's remove runs; the bsp's
+  sdio_disable_func() step is skipped (the vendor's own ordering; the chip is unpowered right after by the
+  host driver's unload / unbind, and the RAM figures show no residue over ~20 cycles, iter13).
+All three are deterministic teardown chatter, not faults: KERN_DEBUG with the same "aicbsp:" prefix as the
+vendor's sdio_dbg output, the text saying what happens. Every other sdio_err stays at KERN_ERR, so a real
+error in this path is still a `<3>` line (radio-down counts them per run).
+---
+diff -ruN a/aic8800_bsp/aicsdio.c b/aic8800_bsp/aicsdio.c
+--- a/aic8800_bsp/aicsdio.c	2026-10-19 12:28:54.615999098 -0800
++++ b/aic8800_bsp/aicsdio.c	2026-10-19 12:28:54.632002171 -0800
+@@ -1431,7 +1431,7 @@
+ 
+ 	while (1) {
+ 		if (kthread_should_stop()) {
+-			sdio_err("sdio bustx thread stop\n");
++			printk(KERN_DEBUG "aicbsp: sdio bustx thread stop (kthread_stop at teardown)\n");
+ 			break;
+ 		}
+ 		if (!wait_for_completion_interruptible(&bus->bustx_trgg)) {
+@@ -1450,7 +1450,7 @@
+ 
+ 	while (1) {
+ 		if (kthread_should_stop()) {
+-			sdio_err("sdio busrx thread stop\n");
++			printk(KERN_DEBUG "aicbsp: sdio busrx thread stop (kthread_stop at teardown)\n");
+ 			break;
+ 		}
+ 		if (!wait_for_completion_interruptible(&bus_if->busrx_trgg)) {
+@@ -1982,7 +1982,7 @@
+ 
+ 	bus_if = dev_get_drvdata(sdiodev->dev);
+ 	if (bus_if == NULL) {
+-		sdio_err("%s, bus_if is null\n", __func__);
++		printk(KERN_DEBUG "aicbsp: %s: no drvdata on the SDIO function (the fdrv's teardown cleared it): nothing left to disable\n", __func__);
+ 		return;
+ 	}
+ 

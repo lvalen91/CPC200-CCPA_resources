@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# flash-kernel for the C2Air recovery initramfs: writes a boot image (ANDROID! format, kernel/mkbootimg.py:
+# Image + DTB + this recovery initramfs) to the 'kernel' MTD, which the C2Air's U-Boot reads at 0x60000
+# ("boot" in its GPT). Unlike the CCPA there is no per-unit staging: the image is the same for every unit.
+#
+#   flash-kernel [--if-changed] <image|host:port> <sha256>
+#   exit: 0 written, 3 nothing to do (--if-changed), 4 refused (nothing written), 1 the write failed
+#
+# An interrupted write leaves no bootable kernel: recovery runs from this partition, so the unit then needs
+# FEL (docs/boards/05_C2AIR_BASELINE.md, flashing and FEL recovery). Write only images built and checked by
+# baseline/build.sh BOARD=riscv-v821b, and keep a full-flash backup.
+ME=flash-kernel
+LOG=/run/flash-kernel.log
+. /lib/baseline/mtd.sh
+. /lib/baseline/flash-lib.sh
+
+if_changed=
+[ "$1" = --if-changed ] && { if_changed=1; shift; }
+[ $# -eq 2 ] || { echo "usage: $ME [--if-changed] <image|host:port> <sha256>" >&2; exit 2; }
+valid_sha "$2" || die "the second argument must be the image's sha256 (64 lowercase hex)"
+WANT=$2
+
+N=$(mtd_num kernel) || die "no 'kernel' MTD partition"
+M=$MTD_DEV/mtd$N
+PART=$(mtd_attr "$N" size)
+
+IMG=$(fetch "$1" /tmp/kernel.img) || die "cannot read $1 (a file, or host:port of a one-shot server)"
+SIZE=$(fsize "$IMG")
+[ "$SIZE" -gt 0 ] && [ "$SIZE" -le "$PART" ] || die "image is $SIZE B, the partition $PART B"
+[ $((SIZE % 4096)) -eq 0 ] || die "image is $SIZE B, not a whole number of 4 KiB blocks"
+[ "$(hexdump -n 8 -e '8/1 "%c"' "$IMG")" = 'ANDROID!' ] || die "image does not start with the boot image magic ANDROID!"
+GOT=$(sha_file "$IMG")
+[ "$GOT" = "$WANT" ] || die "image sha256 is $GOT, not $WANT; nothing written"
+
+NOW=$(dd if="$M" bs=4096 count=$((SIZE / 4096)) 2>/dev/null | sha_stdin)
+if [ "$NOW" = "$WANT" ]; then
+    say "mtd$N already holds this image"
+    [ -n "$if_changed" ] && exit 3
+else
+    started
+    say "writing $SIZE B to mtd$N (log $LOG); do not remove power until 'wrote and verified'"
+    flashcp -v "$IMG" "$M" >> "$LOG" 2>&1 || die "flashcp failed (see $LOG); retry flash-kernel before any reboot"
+    sync
+    NOW=$(dd if="$M" bs=4096 count=$((SIZE / 4096)) 2>/dev/null | sha_stdin)
+    [ "$NOW" = "$WANT" ] || die "mtd$N does not read back as written ($NOW); retry flash-kernel before any reboot"
+    say "wrote and verified mtd$N"
+fi
+[ "$IMG" = /tmp/kernel.img ] && rm -f /tmp/kernel.img
+finished
+say "done; 'reboot' boots the new kernel"
+exit 0

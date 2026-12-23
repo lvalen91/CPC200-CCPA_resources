@@ -1,0 +1,36 @@
+#!/bin/sh
+# usb-renum [DELAY]: the soft-recovery primitive. Re-enumerates the USB gadget by unbinding and rebinding
+# the UDC through configfs with the SAME composition (functions, strings, VID/PID untouched): the host sees
+# a disconnect and a fresh enumeration, exactly what the old CCPA adapters did when the app link was lost.
+# Runs detached so the caller's NCM session may die without aborting it. Timing (written to
+# /tmp/usb-renum.log with uptime stamps): T+0 announce; T+DELAY (default 3 s) unbind = D+ pull-up off, the
+# host drops the interface; +1 s rebind = enumeration; the Mac re-creates the NCM interface and re-DHCPs
+# (usb0 keeps NCM_IP (10.0.0.1) and udhcpd keeps running: the netdev survives the unbind), normally 2-4 s later
+# `/sys/class/udc/<udc>/state` reads "configured" again and telnet works. Nothing touches the hardware
+# watchdog or the persistent log; a supervisor daemon would call exactly this (docs/kernel.md 4c).
+G=/sys/kernel/config/usb_gadget/c2air; L=/tmp/usb-renum.log; DELAY=${1:-3}
+[ -d $G ] || { echo "usb-renum: no gadget (net-up first)"; exit 1; }
+UDC=$(cat $G/UDC 2>/dev/null); [ -n "$UDC" ] || UDC=$(ls /sys/class/udc | sed -n 1p)
+if [ -z "$USB_RENUM_BG" ]; then
+    USB_RENUM_BG=1 setsid sh "$0" "$DELAY" > $L 2>&1 < /dev/null &
+    echo "usb-renum: in $DELAY s the gadget re-enumerates (link down ~3-5 s); afterwards: cat $L"
+    exit 0
+fi
+t() { cut -d' ' -f1 /proc/uptime; }
+echo "$(t) usb-renum: udc $UDC, composition $(ls $G/configs/c.1 | grep -v strings | tr '\n' ' '), delay $DELAY s"
+sleep "$DELAY"
+echo "$(t) unbind (host sees a disconnect)"
+echo "" > $G/UDC
+sleep 1
+echo "$(t) rebind"
+if echo "$UDC" > $G/UDC; then echo "$(t) bound, waiting for the host to configure"; else echo "$(t) REBIND FAILED: run net-down; net-up"; exit 1; fi
+st=
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    sleep 1
+    st=$(cat /sys/class/udc/$UDC/state 2>/dev/null)
+    echo "$(t) udc state: $st, usb0 carrier $(cat /sys/class/net/usb0/carrier 2>/dev/null)"
+    [ "$st" = configured ] && break
+done
+[ -r /etc/usb.conf ] && . /etc/usb.conf
+[ "$st" = configured ] && echo "$(t) RESULT: PASS (host configured the gadget again; telnet ${NCM_IP:-10.0.0.1} is back)" \
+                      || echo "$(t) RESULT: FAIL (not configured within 15 s: cable/host; the UART console still works)"

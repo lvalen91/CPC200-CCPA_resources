@@ -1,0 +1,27 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] aic8800_bsp: BT over UART at 500000 baud, as the stock C2Air firmware
+
+The bsp patch-table load tells the BT core which UART baud to use. The stock kernel logs
+"bt uart baud: 500000, flowctrl: 1, lpm_enable: 0, bt mode:5" (hardware.md 4) and the C2Air
+userspace opens ttyS1 at 500000. Mode 5 (BT_ONLY_COANT), flow control and lpm already match the
+driver defaults; only the baud changes. Applied after the f-io aic8800 patches.
+---
+--- a/aic8800_bsp/aic_bsp_driver.h
++++ b/aic8800_bsp/aic_bsp_driver.h
+@@ -466,6 +466,7 @@
+ 	AICBT_UART_BAUD_921600     = 921600,
+ 	AICBT_UART_BAUD_1_5M       = 1500000,
+ 	AICBT_UART_BAUD_3_25M      = 3250000,
++	AICBT_UART_BAUD_500K       = 500000,   /* C2Air stock: ly_bt_bdrate=500000, hardware.md 4 */
+ };
+ 
+ enum aicbt_uart_flowctrl_type {
+@@ -519,7 +520,7 @@
+ #else
+ #define AICBT_BTPORT_DEFAULT            AICBT_BTPORT_UART
+ #endif
+-#define AICBT_UART_BAUD_DEFAULT         AICBT_UART_BAUD_1_5M
++#define AICBT_UART_BAUD_DEFAULT         AICBT_UART_BAUD_500K
+ #define AICBT_UART_FC_DEFAULT           AICBT_UART_FLOWCTRL_ENABLE
+ #define AICBT_LPM_ENABLE_DEFAULT 	    0
+ #define AICBT_TXPWR_LVL_DEFAULT         AICBT_TXPWR_LVL

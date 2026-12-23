@@ -1,0 +1,39 @@
+#!/bin/sh
+# usb-prof [SECONDS] [INTERVAL]: profiling aid without perf/ftrace. Samples, every INTERVAL s (default 1)
+# for SECONDS (default 40), the deltas of: CPU time split (user/system/irq/softirq/idle from /proc/stat),
+# the musb interrupt count (/proc/interrupts), NET_TX/NET_RX/HRTIMER/TIMER softirqs (/proc/softirqs) and
+# usb0 tx/rx packets+bytes (/proc/net/dev), and derives per-second rates plus bytes per interrupt and
+# datagrams per NTB-ish (usb0 packets per musb interrupt). Detached (setsid), output /tmp/usb-prof.log, so
+# the telnet session may die. Run it, then start the transfer (usb-perf / usb_perf_mac.py), then read the log.
+# Interpretation (docs/kernel.md 4d): board->host at ~341 B/irq with HRTIMER softirqs close to the usb0
+# packet rate = one datagram per NTB (the aggregation window is shorter than the inter-datagram gap);
+# tune /sys/module/usb_f_ncm/parameters/tx_timeout_us and compare.
+S=${1:-40}; I=${2:-1}; L=/tmp/usb-prof.log
+if [ -z "$USB_PROF_BG" ]; then
+    USB_PROF_BG=1 setsid sh "$0" "$S" "$I" > $L 2>&1 < /dev/null &
+    echo "usb-prof: sampling for $S s every $I s into $L (start the transfer now)"
+    exit 0
+fi
+snap() {   # cpu: user nice system idle iowait irq softirq ; musb irqs ; softirqs NET_TX NET_RX HRTIMER TIMER ; usb0 rxb rxp txb txp
+    set -- $(sed -n 's/^cpu  //p' /proc/stat)
+    c="$1 $3 $4 $6 $7"
+    m=$(awk '/musb/ {s=0; for (i=2;i<NF;i++) if ($i ~ /^[0-9]+$/) s+=$i; print s; exit}' /proc/interrupts)
+    s="$(awk '/NET_TX/ {a=$2} /NET_RX/ {b=$2} /HRTIMER/ {c=$2} /TIMER:/ {d=$2} END {print a, b, c, d}' /proc/softirqs)"
+    u="$(awk '/usb0:/ {sub(/.*usb0:/,""); print $1, $2, $9, $10}' /proc/net/dev)"
+    echo "$c ${m:-0} $s ${u:-0 0 0 0}"
+}
+echo "== usb-prof $(date) HZ=$(getconf CLK_TCK 2>/dev/null || echo 100) tx_timeout_us=$(cat /sys/module/usb_f_ncm/parameters/tx_timeout_us 2>/dev/null) mtu=$(cat /sys/class/net/usb0/mtu 2>/dev/null)"
+echo "t   | cpu% user sys irq sirq idle | musb irq/s | NET_TX/s NET_RX/s HRTIMER/s TIMER/s | usb0 rx pkt/s KB/s | tx pkt/s KB/s | B/irq tx-pkt/irq"
+P=$(snap); T0=$(cut -d' ' -f1 /proc/uptime)
+n=0
+while [ $n -lt $S ]; do
+    sleep "$I"; n=$((n + I))
+    C=$(snap)
+    set -- $P; pu=$1; ps=$2; pi=$3; pq=$4; pf=$5; pm=$6; pt=$7; pr=$8; ph=$9; pT=${10}; prb=${11}; prp=${12}; ptb=${13}; ptp=${14}
+    set -- $C; cu=$1; cs=$2; ci=$3; cq=$4; cf=$5; cm=$6; ct=$7; cr=$8; ch=$9; cT=${10}; crb=${11}; crp=${12}; ctb=${13}; ctp=${14}
+    du=$((cu-pu)); ds=$((cs-ps)); di=$((ci-pi)); dq=$((cq-pq)); df=$((cf-pf)); tot=$((du+ds+di+dq+df)); [ $tot -gt 0 ] || tot=1
+    dm=$((cm-pm)); dtb=$((ctb-ptb)); dtp=$((ctp-ptp)); drb=$((crb-prb)); drp=$((crp-prp))
+    printf '%3ds| %3d%% %3d %3d %3d %3d %3d | %7d | %7d %7d %7d %6d | %6d %7d | %6d %7d | %5d %5d\n' "$n" $((100*(tot-df)/tot)) $((100*du/tot)) $((100*ds/tot)) $((100*di/tot)) $((100*dq/tot)) $((100*df/tot)) $((dm/I)) $(((ct-pt)/I)) $(((cr-pr)/I)) $(((ch-ph)/I)) $(((cT-pT)/I)) $((drp/I)) $((drb/1024/I)) $((dtp/I)) $((dtb/1024/I)) $(( (dtb+drb) / (dm > 0 ? dm : 1) )) $(( dm > 0 ? (dtp*100/dm) : 0 ))
+    P=$C
+done
+echo "== end $(date); last column = usb0 tx datagrams per musb interrupt x100 (board->host: ~130 with one datagram per NTB and 3-4 interrupts per NTB; rising = NTBs are filling)"

@@ -1,0 +1,97 @@
+#!/bin/sh
+# trace-usb [SECONDS] [EVENT ...] | trace-usb list | trace-usb summarize FILE
+# ftrace session for the USB/NCM path (docs/kernel.md 4d, 6c). Shrinks the trace ring buffer to TRACE_KB
+# (default 128 KB; the kernel allocates it only now, cmdline trace_buf_size=128k), enables the default event
+# set for SECONDS (default 10), copies the trace to /tmp/trace-usb.trace, releases the buffer (free_buffer:
+# back to two pages) and prints a capped summary: events/s, each interrupt's count and handler time from the
+# irq_handler_entry/exit pairs (the musb line is the one that matters), gadget requests and bytes per endpoint,
+# and from /proc over the same window: musb interrupts/s, usb0 bytes, bytes per interrupt, CPU idle, and the
+# handler time per KB moved. Run it from telnet while usb-perf / usb_perf_mac.py is moving data.
+# Default events: irq:irq_handler_entry irq:irq_handler_exit irq:softirq_entry irq:softirq_exit musb:musb_isr
+# gadget:usb_ep_queue gadget:usb_gadget_giveback_request (TRACE_EVENTS="..." or arguments override;
+# `trace-usb list` prints what exists). At full USB load the 128 KB buffer holds about the last 100 ms
+# (~2,500 events): the trace part of the summary then covers that slice ("wrapped"), the /proc part the whole
+# window; TRACE_KB=1024 for a longer slice. While events are enabled every event costs 1-2 us; nothing is
+# left enabled afterwards.
+T=${TRACEFS:-/sys/kernel/tracing}
+L=/tmp/trace-usb.trace
+DEF="irq:irq_handler_entry irq:irq_handler_exit irq:softirq_entry irq:softirq_exit musb:musb_isr gadget:usb_ep_queue gadget:usb_gadget_giveback_request"
+
+summarize() {   # summarize FILE [SECONDS musb0 musb1 rx0 rx1 tx0 tx1 idle0 idle1 all0 all1]
+    awk -v S="${2:-0}" -v M0="${3:-0}" -v M1="${4:-0}" -v R0="${5:-0}" -v R1="${6:-0}" -v X0="${7:-0}" -v X1="${8:-0}" -v I0="${9:-0}" -v I1="${10:-0}" -v A0="${11:-0}" -v A1="${12:-0}" '
+    /^# entries-in-buffer\/entries-written:/ { split($3, e, "/"); inb = e[1]; wr = e[2] + 0; next }
+    /^#/ { next }
+    {
+        ev = ""; for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+:$/) { ts = substr($i, 1, length($i) - 1) + 0; ev = $(i + 1); sub(":$", "", ev); break }
+        if (ev == "") next
+        if (!n) t0 = ts; t1 = ts; n++; cnt[ev]++
+        rest = ""; for (j = i + 2; j <= NF; j++) rest = rest " " $j
+        if (ev == "irq_handler_entry") {
+            match(rest, /irq=[0-9]+/); irq = substr(rest, RSTART + 4, RLENGTH - 4)
+            match(rest, /name=[^ ]+/); nm[irq] = substr(rest, RSTART + 5, RLENGTH - 5)
+            ent[irq] = ts; ic[irq]++
+        } else if (ev == "irq_handler_exit") {
+            match(rest, /irq=[0-9]+/); irq = substr(rest, RSTART + 4, RLENGTH - 4)
+            if (irq in ent) { d = ts - ent[irq]; isum[irq] += d; if (d > imax[irq]) imax[irq] = d; ip[irq]++; delete ent[irq] }
+        } else if (ev == "usb_ep_queue" || ev == "usb_gadget_giveback_request") {
+            ep = $(i + 2); sub(":$", "", ep); eps[ep] = 1
+            if (ev == "usb_ep_queue") q[ep]++
+            else { match(rest, /length [0-9]+\/[0-9]+/); split(substr(rest, RSTART + 7, RLENGTH - 7), ln, "/"); c[ep]++; b[ep] += ln[1] }
+        }
+    }
+    END {
+        if (!n) { print "trace-usb: no events in the trace (nothing happened, or the events do not exist here: trace-usb list)"; exit 1 }
+        span = t1 - t0; if (span <= 0) span = 0.000001
+        w = (wr > inb + 0) ? " (buffer wrapped: the trace covers the last " sprintf("%.3f", span) " s of the window)" : ""
+        printf "== trace: %d events over %.3f s%s\n", n, span, w
+        line = "events/s:"; for (e in cnt) line = line sprintf(" %s %d", e, cnt[e] / span); print line
+        musbsum = 0
+        for (irq in ic) {
+            printf "irq %s %s: %d irqs (%d/s)", irq, nm[irq], ic[irq], ic[irq] / span
+            if (ip[irq]) printf ", handler %.1f%% of the slice, avg %.1f us, max %.1f us", 100 * isum[irq] / span, 1e6 * isum[irq] / ip[irq], 1e6 * imax[irq]
+            printf "\n"
+            if (nm[irq] ~ /musb/) { musbsum = isum[irq]; musbn = ip[irq] }
+        }
+        for (ep in eps) printf "gadget %s: %d queued, %d completed, %d B (%.1f KB/s, %d B/req)\n", ep, q[ep], c[ep], b[ep], b[ep] / 1024 / span, c[ep] ? b[ep] / c[ep] : 0
+        if (S > 0) {
+            dm = M1 - M0; dr = R1 - R0; dx = X1 - X0; da = A1 - A0; di = I1 - I0
+            printf "/proc over %d s: musb irqs %d (%d/s), usb0 rx %d B tx %d B (%.1f KB/s), %d B/irq, cpu idle %d%%\n", S, dm, dm / S, dr, dx, (dr + dx) / 1024 / S, dm ? (dr + dx) / dm : 0, da ? 100 * di / da : 0
+            if (musbn && dm) printf "musb handler time per KB moved: %.1f us (avg %.1f us/irq x %.1f irq/KB)\n", 1e6 * musbsum / musbn * dm / ((dr + dx) / 1024 + 0.001), 1e6 * musbsum / musbn, dm / ((dr + dx) / 1024 + 0.001)
+        }
+    }' "$1"
+}
+
+case "${1:-}" in
+    summarize) [ -f "$2" ] || { echo "trace-usb: no file $2"; exit 1; }; summarize "$2"; exit $? ;;
+esac
+grep -q " $T " /proc/mounts 2>/dev/null || mount -t tracefs tracefs "$T" 2>/dev/null
+[ -f "$T/available_events" ] || { echo "trace-usb: no tracefs/events in this kernel (optional-notrace image? uname -v; docs/kernel.md 6c)"; exit 1; }
+case "${1:-}" in
+    list) grep -E '^(irq|musb|gadget|net|napi|skb|sched|timer|workqueue|initcall):' "$T/available_events"; exit 0 ;;
+esac
+S=${1:-10}; [ $# -gt 0 ] && shift
+EV=${TRACE_EVENTS:-$DEF}; [ $# -gt 0 ] && EV="$*"
+echo 0 > "$T/tracing_on"
+echo nop > "$T/current_tracer" 2>/dev/null
+echo 0 > "$T/events/enable"
+echo "${TRACE_KB:-128}" > "$T/buffer_size_kb" || { echo "trace-usb: buffer_size_kb ${TRACE_KB:-128} refused"; exit 1; }
+echo > "$T/trace"
+n=0; for e in $EV; do
+    if [ -f "$T/events/${e%%:*}/${e#*:}/enable" ]; then echo 1 > "$T/events/${e%%:*}/${e#*:}/enable" && n=$((n + 1))
+    else echo "trace-usb: no event $e (trace-usb list)"; fi
+done
+[ $n -gt 0 ] || { echo "trace-usb: no event enabled"; exit 1; }
+musb() { awk '/musb/ {s = 0; for (i = 2; i < NF; i++) if ($i ~ /^[0-9]+$/) s += $i; print s; exit}' /proc/interrupts; }
+usb0() { awk '/usb0:/ {sub(/.*usb0:/, ""); print $1 + 0, $9 + 0; exit}' /proc/net/dev; }
+cpu() { set -- $(sed -n 's/^cpu  //p' /proc/stat); echo "$4 $(( $1 + $2 + $3 + $4 + $5 + $6 + $7 ))"; }
+M0=$(musb); set -- $(usb0); R0=${1:-0}; X0=${2:-0}; set -- $(cpu); I0=$1; A0=$2
+echo "trace-usb: $n events on, buffer ${TRACE_KB:-128} KB, tracing for $S s (start the transfer now if not running)"
+echo 1 > "$T/tracing_on"; sleep "$S"; echo 0 > "$T/tracing_on"
+M1=$(musb); set -- $(usb0); R1=${1:-0}; X1=${2:-0}; set -- $(cpu); I1=$1; A1=$2
+cat "$T/trace" > $L
+echo 0 > "$T/events/enable"
+echo > "$T/trace"
+echo > "$T/free_buffer" 2>/dev/null     # the buffer goes back to two pages on close
+summarize $L "$S" "${M0:-0}" "${M1:-0}" "$R0" "$R1" "$X0" "$X1" "$I0" "$I1" "$A0" "$A1"
+echo "raw trace: $L ($(wc -l < $L) lines; first 12 after the header):"
+grep -v '^#' $L | head -n 12

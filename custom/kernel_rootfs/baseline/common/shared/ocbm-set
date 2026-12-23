@@ -1,0 +1,28 @@
+# ocbm-set — THE OCBM set. Owner rule (2026-11-30): OCBM installs as ONE complete set, every time, on every adapter.
+#
+# Every installer reads this file and installs every line of it: tools/ocbm_install.sh (stock-firmware adapters),
+# tools/ocbm_overlay.sh (the baseline image's OCBM overlay), and baseline/build.sh (the rootfs names that point into
+# the overlay). No installer has options, profiles or conditions that leave a line out, and nothing else installs OCBM
+# parts. Leaving a part off a unit is a MANUAL change the owner makes on that unit, never a script's decision.
+#
+# Each line: <kind> <name> <source, relative to the repository root>
+#   bin     an armv7 program; the stock layout puts it in /usr/sbin (iap_role_switch: /usr/bin), the overlay in bin/
+#   script  a shell script; /script on both layouts
+# Platform boot glue (stock: ocbm_boot.sh and the run_* launchers; baseline: rc.ocbm, ocbmd-launch, hostapd.conf,
+# udhcpd.conf) is how each layout STARTS this set, not a part of it, and stays with its installer.
+bin     ocbmd               target/armv7-unknown-linux-musleabihf/release/ocbmd
+bin     iap2d               target/armv7-unknown-linux-musleabihf/release/iap2d
+bin     carplayd            target/armv7-unknown-linux-musleabihf/release/carplayd
+bin     btd                 target/armv7-unknown-linux-musleabihf/release/btd
+bin     aa-bridge           target/armv7-unknown-linux-musleabihf/release/aa-bridge
+bin     airplayd            target/armv7-unknown-linux-musleabihf/release/airplayd
+bin     iap_role_switch     boards/ccpa-imx6ul/tools/iap_role_switch.armv7
+script  session_supervisor.sh  tools/session_supervisor.sh
+script  projection_up.sh    tools/projection_up.sh
+script  phone_reset.sh      tools/phone_reset.sh
+script  peer_store.sh       tools/peer_store.sh
+script  carplay-status.sh   tools/carplay-status.sh
+script  airplay_mode.sh     tools/airplay_mode.sh
+script  radio_detect.sh     boards/ccpa-imx6ul/rootfs/script/radio_detect.sh
+script  radio_hal.sh        boards/ccpa-imx6ul/rootfs/script/radio_hal.sh
+script  radio_ap_up.sh      boards/ccpa-imx6ul/rootfs/script/radio_ap_up.sh

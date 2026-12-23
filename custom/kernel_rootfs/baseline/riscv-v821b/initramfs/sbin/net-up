@@ -1,0 +1,42 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Derived from f-io/LIVI scripts/livi-link/common/initramfs/net-up
+# (https://github.com/f-io/LIVI, GPL-3.0-or-later), read at 9.4.0.
+# Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
+# Modified 2026-10-17 to 2026-10-28: gadget c2air, NCM only (usb-test adds ffs.ocbm); the changes are
+# stated below.
+# net-up: the USB gadget on the one UDC (from the f-io rescue init, GPL): CDC-NCM network, usb0 NCM_IP/24 (10.0.0.1)
+# with DHCP for the host and telnetd on :23. Composition NCM only here; usb-test adds ffs.ocbm for the OCBM
+# shape (owner decision: the product is ncm.usb0 + ffs.ocbm, nothing else; ACM was evaluated and removed,
+# UART0 is the serial console). Identity: 0x0525/0xa4a1 (NetChip NCM) as the f-io image, so the host side
+# behaves the same.
+MODE=ncm
+UDC=$(ls /sys/class/udc 2>/dev/null | head -n1)
+[ -n "$UDC" ] || { echo "net-up: no UDC (musb did not probe, see dmesg)"; exit 1; }
+G=/sys/kernel/config/usb_gadget/c2air
+[ -d $G ] && { echo "net-up: already up, net-down first"; exit 0; }
+F=ncm.usb0; PID=0xa4a1
+mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/$F
+# USB performance knobs (docs/kernel.md "USB performance"), all revertible with net-down; net-up:
+#   NCM_QMULT  u_ether queue multiplier (default 5 = 10 requests in flight per direction)
+#   NCM_MSS    wMaxSegmentSize the host is told; usb0 MTU = NCM_MSS - 14 (default 1514 -> MTU 1500;
+#              8000 is the driver's cap; the host must honour it, check `ifconfig` on both ends)
+#   TXQLEN     usb0 txqueuelen (default 1000)
+#   NCM_IP, NCM_POOL  usb0 address and the udhcpd pool "START END" (default 10.0.0.1, 10.0.0.100 10.0.0.199)
+[ -r /etc/usb.conf ] && . /etc/usb.conf
+. /etc/ncm.sh   # ncm_net: usb0, udhcpd.conf, udhcpd, telnetd, tx_timeout_us (NTB window, docs/kernel.md 4d)
+# in both modes: this ncm.usb0 is the one usb-mode ncm relinks later, and usb0's MTU (NCM_MSS - 14) is fixed at
+# its first bind below (f_ncm refuses qmult/max_segment_size while the function is linked)
+[ -n "$NCM_QMULT" ] && echo "$NCM_QMULT" > $G/functions/$F/qmult
+[ -n "$NCM_MSS" ] && { echo "$NCM_MSS" > $G/functions/$F/max_segment_size || echo "net-up: max_segment_size $NCM_MSS rejected"; }
+echo 0x0525 > $G/idVendor
+echo $PID > $G/idProduct
+echo c2air > $G/strings/0x409/manufacturer
+echo "C2Air rescue" > $G/strings/0x409/product
+echo $MODE > $G/configs/c.1/strings/0x409/configuration
+ln -s $G/functions/$F $G/configs/c.1/
+echo "$UDC" > $G/UDC 2>/dev/null || { echo "net-up: binding $UDC as $MODE failed (dmesg | tail)"; net-down; exit 1; }
+if [ $MODE = ncm ]; then
+    ncm_net net-up:
+    echo "net-up: $UDC bound, NCM: telnet $NCM_IP"
+fi

@@ -1,0 +1,94 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] pstore/ram: v821: map unbuffered zones through the uncached DRAM alias
+
+On rv32 without Svpbmt pgprot_noncached() and pgprot_writecombine() are no-ops, so every
+ramoops mem-type (0 write-combined, 1 unbuffered, 2 cached) ends up as a cached vmap of the
+zone and a dump written right before a watchdog reset is lost line by line: the C2Air
+iteration-11 panic test left three 64-byte-aligned 0xFF runs in dmesg-ramoops-0 (64 + 128 +
+128 B) cutting the dump_stack_lvl/vpanic/abort frames while the UART copy was complete.
+
+The Andes A27L2 of the V821 cannot mark a page uncached, but the vendor OpenSBI maps the PA
+bit-32 alias of DRAM non-cacheable and the bus ignores that bit (arch/riscv/mm/dma-v821.c,
+arch_dma_set_uncached(), proven by every SDIO and SPIF coherent buffer since milestone 0).
+Map a zone declared "mem-type = <1>" (unbuffered) through that alias on the V821, so the
+console mirror, pmsg and the dmesg dump are in DRAM the moment they are written. The alias
+is a vmalloc area, so the existing vunmap() in persistent_ram_free() still applies. One info
+line at probe says the alias is in use.
+---
+--- a/fs/pstore/ram_internal.h
++++ b/fs/pstore/ram_internal.h
+@@ -7,6 +7,11 @@
+ 
+ #include <linux/pstore_ram.h>
+ 
++/* persistent_ram_new() memtype: DT "mem-type" / ramoops.mem_type */
++#define MEM_TYPE_WCOMBINE	0
++#define MEM_TYPE_NONCACHED	1
++#define MEM_TYPE_NORMAL		2
++
+ /*
+  * Choose whether access to the RAM zone requires locking or not.  If a zone
+  * can be written to from different CPUs like with ftrace for example, then
+--- a/fs/pstore/ram_core.c
++++ b/fs/pstore/ram_core.c
+@@ -6,6 +6,7 @@
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
+ #include <linux/device.h>
++#include <linux/dma-map-ops.h>
+ #include <linux/err.h>
+ #include <linux/errno.h>
+ #include <linux/init.h>
+@@ -405,10 +406,6 @@
+ 	persistent_ram_update_header_ecc(prz);
+ }
+ 
+-#define MEM_TYPE_WCOMBINE	0
+-#define MEM_TYPE_NONCACHED	1
+-#define MEM_TYPE_NORMAL		2
+-
+ static void *persistent_ram_vmap(phys_addr_t start, size_t size,
+ 		unsigned int memtype)
+ {
+@@ -435,6 +432,29 @@
+ 	default:
+ 		pr_err("invalid mem_type=%d\n", memtype);
+ 		return NULL;
++	}
++
++	/*
++	 * C2Air (Allwinner V821, Andes A27L2): the core has no page attribute for an uncached mapping,
++	 * so pgprot_noncached() leaves the zone cached and a record written in the last moments before
++	 * a watchdog reset stays dirty in the write-back cache (iteration 11: 64-byte 0xFF runs in
++	 * dmesg-ramoops-0 where the reset dropped the lines). The SoC reaches DRAM uncached through
++	 * the bit-32 alias the vendor OpenSBI maps non-cacheable, the path every coherent DMA buffer
++	 * already takes (arch_dma_set_uncached()); an unbuffered zone (mem-type = <1>) is mapped
++	 * through it instead of the page attribute. The alias is a vmalloc area, so vunmap() in
++	 * persistent_ram_free() still fits. Every access to a zone is word- or byte-granular and
++	 * aligned on the zone side (memcpy_toio/fromio, the user copy, the atomic_t header words),
++	 * so no misaligned access reaches the uncached region.
++	 */
++	if (IS_ENABLED(CONFIG_ARCH_SUNXI_V821) && memtype == MEM_TYPE_NONCACHED) {
++		vaddr = arch_dma_set_uncached(phys_to_virt(page_start),
++					      (size_t)page_count << PAGE_SHIFT);
++		if (IS_ERR_OR_NULL(vaddr)) {
++			pr_err("%s: no uncached alias for 0x%llx\n", __func__,
++			       (unsigned long long)start);
++			return NULL;
++		}
++		return vaddr + offset_in_page(start);
+ 	}
+ 
+ 	pages = kmalloc_objs(struct page *, page_count);
+--- a/fs/pstore/ram.c
++++ b/fs/pstore/ram.c
+@@ -869,6 +869,9 @@
+ 	pr_info("using 0x%lx@0x%llx, ecc: %d\n",
+ 		cxt->size, (unsigned long long)cxt->phys_addr,
+ 		cxt->ecc_info.ecc_size);
++	/* C2Air: mem-type 1 goes through the V821 uncached DRAM alias (ram_core.c) */
++	if (IS_ENABLED(CONFIG_ARCH_SUNXI_V821) && cxt->memtype == MEM_TYPE_NONCACHED)
++		pr_info("unbuffered zones mapped through the uncached DRAM alias\n");
+ 
+ 	return 0;
+ 

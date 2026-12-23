@@ -1,0 +1,133 @@
+From: C2Air build <c2air@build>
+Subject: [PATCH] riscv/sunxi: let the V821 build drop APLIC/IMSIC, the SRAM controller and the sun4i timer
+
+The V821 has a PLIC and the RISC-V timer only (DT: plic@48000000, no aplic/imsic
+node, no timer@ node, no sram-controller node), yet arch/riscv hard-selects
+RISCV_APLIC + RISCV_IMSIC (which pull GENERIC_MSI_IRQ, the irq matrix allocator
+and IRQ_MSI_LIB), ARCH_SUNXI hard-selects SUN4I_TIMER, and USB_MUSB_SUNXI
+hard-selects SUNXI_SRAM (which pulls REGMAP_MMIO + REGMAP). The sunxi musb glue
+only calls sunxi_sram_claim() for glues flagged SUNXI_MUSB_FL_HAS_SRAM; the
+V821 cfg (f-io 0007) carries no such flag.
+
+Turn the four into EXPERT-visible options that default exactly as before, give
+sunxi_sram.h stubs for the disabled case, and keep the musb select for every
+sunxi SoC but the V821. Default configs are unchanged; config/c2air.cfg sets the
+four to n (measured in docs/kernel.md, iteration 9).
+---
+diff --git a/arch/riscv/Kconfig b/arch/riscv/Kconfig
+--- a/arch/riscv/Kconfig
++++ b/arch/riscv/Kconfig
+@@ -217,8 +217,6 @@
+ 	select PCI_MSI if PCI
+ 	select RELOCATABLE if !MMU && !PHYS_RAM_BASE_FIXED
+ 	select RISCV_ALTERNATIVE
+-	select RISCV_APLIC
+-	select RISCV_IMSIC
+ 	select RISCV_INTC
+ 	select RISCV_TIMER if RISCV_SBI
+ 	select SIFIVE_PLIC
+diff --git a/drivers/irqchip/Kconfig b/drivers/irqchip/Kconfig
+--- a/drivers/irqchip/Kconfig
++++ b/drivers/irqchip/Kconfig
+@@ -640,9 +640,13 @@
+ 	select IRQ_DOMAIN_HIERARCHY
+ 
+ config RISCV_APLIC
+-	bool
++	bool "RISC-V APLIC interrupt controller" if EXPERT
+ 	depends on RISCV
++	default y
+ 	select IRQ_DOMAIN_HIERARCHY
++	help
++	  The RISC-V Advanced PLIC. Say N only for a SoC whose device tree has
++	  no aplic node (a plain PLIC system) and has to be small.
+ 
+ config RISCV_APLIC_MSI
+ 	bool
+@@ -651,8 +655,9 @@
+ 	default RISCV_APLIC
+ 
+ config RISCV_IMSIC
+-	bool
++	bool "RISC-V IMSIC interrupt controller" if EXPERT
+ 	depends on RISCV
++	default y
+ 	select IRQ_DOMAIN_HIERARCHY
+ 	select GENERIC_IRQ_MATRIX_ALLOCATOR
+ 	select GENERIC_MSI_IRQ
+diff --git a/arch/riscv/Kconfig.socs b/arch/riscv/Kconfig.socs
+--- a/arch/riscv/Kconfig.socs
++++ b/arch/riscv/Kconfig.socs
+@@ -63,7 +63,6 @@
+ 	bool "Allwinner sun20i SoCs"
+ 	depends on MMU
+ 	select ERRATA_THEAD
+-	select SUN4I_TIMER
+ 	help
+ 	  This enables support for Allwinner sun20i platform hardware,
+ 	  including boards based on the D1 and D1s SoCs.
+diff --git a/drivers/clocksource/Kconfig b/drivers/clocksource/Kconfig
+--- a/drivers/clocksource/Kconfig
++++ b/drivers/clocksource/Kconfig
+@@ -153,8 +153,9 @@
+ 	  such as RTL9301, RTL9302 or RTL9303.
+ 
+ config SUN4I_TIMER
+-	bool "Sun4i timer driver" if COMPILE_TEST
++	bool "Sun4i timer driver" if COMPILE_TEST || EXPERT
+ 	depends on HAS_IOMEM
++	default ARCH_SUNXI
+ 	select CLKSRC_MMIO
+ 	select TIMER_OF
+ 	help
+diff --git a/drivers/soc/sunxi/Kconfig b/drivers/soc/sunxi/Kconfig
+--- a/drivers/soc/sunxi/Kconfig
++++ b/drivers/soc/sunxi/Kconfig
+@@ -12,7 +12,7 @@
+ 	  MBUS DMA quirks.
+ 
+ config SUNXI_SRAM
+-	bool
++	bool "Allwinner SRAM controller" if EXPERT
+ 	default ARCH_SUNXI
+ 	select REGMAP_MMIO
+ 	help
+diff --git a/drivers/usb/musb/Kconfig b/drivers/usb/musb/Kconfig
+--- a/drivers/usb/musb/Kconfig
++++ b/drivers/usb/musb/Kconfig
+@@ -68,7 +68,8 @@
+ 	depends on PHY_SUN4I_USB
+ 	depends on EXTCON
+ 	select GENERIC_PHY
+-	select SUNXI_SRAM
++	# the V821 glue has no SRAM to claim (no SUNXI_MUSB_FL_HAS_SRAM)
++	select SUNXI_SRAM if !ARCH_SUNXI_V821
+ 
+ config USB_MUSB_DA8XX
+ 	tristate "DA8xx/OMAP-L1x"
+diff --git a/include/linux/soc/sunxi/sunxi_sram.h b/include/linux/soc/sunxi/sunxi_sram.h
+--- a/include/linux/soc/sunxi/sunxi_sram.h
++++ b/include/linux/soc/sunxi/sunxi_sram.h
+@@ -13,7 +13,22 @@
+ #ifndef _SUNXI_SRAM_H_
+ #define _SUNXI_SRAM_H_
+ 
++#include <linux/errno.h>
++
++struct device;
++
++#if IS_ENABLED(CONFIG_SUNXI_SRAM)
+ int sunxi_sram_claim(struct device *dev);
+ void sunxi_sram_release(struct device *dev);
++#else
++static inline int sunxi_sram_claim(struct device *dev)
++{
++	return -ENODEV;
++}
++
++static inline void sunxi_sram_release(struct device *dev)
++{
++}
++#endif
+ 
+ #endif /* _SUNXI_SRAM_H_ */

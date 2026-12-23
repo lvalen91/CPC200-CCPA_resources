@@ -70,6 +70,64 @@ bt_node() {
     return 1
 }
 
+dt_has_compatible() {
+    [ -r "$1" ] && tr '\000' '\n' < "$1" | grep -qxF "$2"
+}
+
+# The HCI name alone does not identify the transport if another controller enumerates first.
+rtl8822cs_hci() {
+    _class="$SYS/class/bluetooth/$1"
+    [ ! -e "$_class/device" ] || _class="$_class/device"
+    _transport=$(readlink -f "$_class" 2>/dev/null) || return 1
+    _depth=0
+    while [ "$_depth" -lt 5 ] && [ "$_transport" != / ]; do
+        dt_has_compatible "$_transport/of_node/compatible" realtek,rtl8822cs-bt && return 0
+        _transport=$(dirname "$_transport")
+        _depth=$((_depth + 1))
+    done
+    return 1
+}
+
+fast_hci_event() {
+    _profile_line="[radio_profile] event=$1 name=ccpa-rtl8822cs-fast-hci reason=$2"
+    echo "$_profile_line"
+    # The supervisor already copies the BT log to box.log. AP startup has its own log.
+    if [ "${OCBM_RTL8822CS_AP_START:-}" = wifi_ap_on ]; then
+        (echo "$_profile_line" >> /tmp/box.log) 2>/dev/null || :
+    fi
+}
+
+fast_hci_up() {
+    [ "${OCBM_RTL8822CS_FAST_HCI:-}" = 1 ] || return 1
+    _dt="$SYS/firmware/devicetree/base"
+    if [ "$1" != rtl8822cs ] || ! dt_has_compatible "$_dt/compatible" fsl,imx6ull ||
+        [ "$(tr -d '\000' 2>/dev/null < "$_dt/model")" != 'CPC200-CCPA vanilla baseline (i.MX6ULL)' ] ||
+        ! rtl8822cs_hci "$2"; then
+        fast_hci_event profile_skipped hardware_mismatch
+        return 1
+    fi
+    if ! command -v timeout > /dev/null 2>&1; then
+        fast_hci_event profile_fallback no_timeout
+        return 1
+    fi
+    # HCIDEVUP completes kernel setup synchronously. Accept the early result only with UP readback.
+    _early_status=0
+    _early=$(timeout -k 1 2 hciup "$2" 2>&1) || _early_status=$?
+    if [ "$_early_status" != 0 ]; then
+        fast_hci_event profile_fallback "early_open_failed status=$_early_status"
+        return 1
+    fi
+    case $_early in
+        "$2: UP,"*)
+            say "Bluetooth: $_early"
+            fast_hci_event profile_applied early_up_confirmed
+            return 0 ;;
+        *)
+            fast_hci_event profile_fallback early_up_unconfirmed
+            return 1 ;;
+    esac
+}
+
 loaded() { grep -q "^$1 " "$MODLOAD_PROC"; }
 
 # assoc IF: the station's association, when iw is there ("not associated" / "associated with ... SSID x")
@@ -195,10 +253,12 @@ up() {
         if [ -z "$h" ]; then
             say "Bluetooth: no HCI device appeared (dmesg)"
         else
-            # The kernel powers a new controller for its setup and off again 2 s later when no
-            # Bluetooth daemon claims it; give that setup time, then bring it up for good.
-            sleep 3
-            say "Bluetooth: $(hciup "$h" 2>&1)"
+            if ! fast_hci_up "$chip" "$h"; then
+                # The kernel powers a new controller for its setup and off again 2 s later when no
+                # Bluetooth daemon claims it; give that setup time, then bring it up for good.
+                sleep 3
+                say "Bluetooth: $(hciup "$h" 2>&1)"
+            fi
             command -v bt-scan > /dev/null 2>&1 && say "Bluetooth: scan with bt-scan"
         fi
     fi

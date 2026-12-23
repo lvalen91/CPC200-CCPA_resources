@@ -1,0 +1,29 @@
+#!/bin/sh
+# mfi-id: read-only identity of the MFi Authentication Coprocessor 3.0 on /dev/i2c-1 at 0x11
+# (hardware.md 6). One i2ctransfer per register block (register-pointer write, then a multi-byte read
+# in the same transaction); byte-wise i2cget reads returned wrong values and left error code 0x02 on
+# this part (lead, iter4). Nothing but the identity and length registers is read; no data register is
+# written and no challenge is started: the active challenge/signature test is the lead's manual
+# procedure and stays out of every boot script. Needs the i2ctransfer applet (test rootfs BusyBox).
+B=1; A=${1:-0x11}
+command -v i2ctransfer > /dev/null 2>&1 || { echo "no i2ctransfer (mount the test rootfs: /mnt/root/bin/busybox has it)"; exit 1; }
+blk() {   # blk REG N: N bytes from REG as hex, with a >= 500 us hold and retries (the part NACKs while busy)
+    n=0
+    while [ $n -lt 8 ]; do
+        v=$(i2ctransfer -y $B w1@$A $1 r$2@$A 2>/dev/null) && { echo "$v"; return 0; }
+        n=$((n + 1)); usleep 600 2>/dev/null || sleep 1
+    done
+    echo "?"; return 1
+}
+echo "== MFi coprocessor at bus $B address $A (read-only, i2ctransfer blocks)"
+ID=$(blk 0x00 8); set -- $ID
+echo "  0x00..0x07: $ID"
+echo "    device version      ${1:-?}   (3.0 part reads 0x07; the 2.0C datasheet says 0x05)"
+echo "    firmware version    ${2:-?}"
+echo "    auth protocol       ${3:-?}.${4:-?}   (3.0 -> 0x03 0x00)"
+echo "    device id           ${5:-?} ${6:-?} ${7:-?} ${8:-?}   (3.0 -> 0x00 0x00 0x03 0x00)"
+echo "  0x05 error code       $(blk 0x05 1)   (must be 0x00; 0x02 was the byte-wise-read artefact)"
+echo "  0x11 signature length $(blk 0x11 2 | tr -d '\n')   (3.0: 0x00 0x40 = 64 B ECDSA; 2.0C: 128 B RSA)"
+echo "  0x20 challenge length $(blk 0x20 2 | tr -d '\n')   (3.0: 0x00 0x20 = 32 B)"
+echo "  0x30 certificate len. $(blk 0x30 2 | tr -d '\n')   (this unit: 0x02 0x60 = 608 B)"
+echo "lead's live result 2026-10-18: 07 01 03 00 00 00 03 00, sig 64, challenge 32 (forced from 20), cert 608"

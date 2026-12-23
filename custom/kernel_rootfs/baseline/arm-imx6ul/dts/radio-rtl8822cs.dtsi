@@ -1,11 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0
 // Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
-// Modified 2026-10-19: the changes against LIVI are stated below.
+// Modified 2026-10-19, 2026-12-01: the changes against LIVI are stated below.
 /* Derived from LIVI scripts/livi-link/arm/imx6ul/imx6ull-rtl8822cs.dtsi (https://github.com/f-io/LIVI;
  * project GPL-3.0-or-later, upstream SPDX tag GPL-2.0 kept). Realtek RTL8822CS: rtw88 drives Wi-Fi
- * over SDIO, the Bluetooth half speaks H5 on uart3. */
+ * over SDIO, the Bluetooth half speaks H5 on uart3.
+ * Change (2026-12-01): GPIO1_IO01 is the Bluetooth reset (high = held in reset; the stock init_gpio.sh
+ * pulses it 1 -> 0). reg_wlan does not power-cycle the Bluetooth core, so after a warm reboot the chip
+ * stayed in its previous H5 session and never answered the sync (uart3 rx 0, no hci0; measured on the
+ * RTL8822CS unit, cured by the pulse). As enable-gpios (active low) hci_h5 resets it on every open
+ * (h5_btrtl_open: 0, 100 ms, 1) and holds it in reset on close. */
 &uart3 {
 	bluetooth {
 		compatible = "realtek,rtl8822cs-bt";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_bt_reset>;
+		enable-gpios = <&gpio1 1 GPIO_ACTIVE_LOW>;
+	};
+};
+
+&iomuxc {
+	pinctrl_bt_reset: btresetgrp {
+		fsl,pins = <
+			MX6UL_PAD_GPIO1_IO01__GPIO1_IO01	0x17059
+		>;
 	};
 };

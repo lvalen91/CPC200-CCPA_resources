@@ -1,0 +1,40 @@
+#!/bin/sh
+# selftest [MB]: flash health of the partitions that must never change against the FEL backup
+# (backups/fel_pre_fio.bin, 2026-10-18), the 4-MTD map of iteration 19, the rootfs mount, and a RAM pass
+# through tmpfs (default 24 MB). Read-only: it never writes to flash. Exit 0 = every check passed.
+# md5 of the backup slices (python hashlib over fel_pre_fio.bin; env also matched the lead's iter1 live readback).
+# env-redund, private, logo and UDISK (0xEB0000..0x1000000) are no longer mapped (erased over FEL, iteration 19).
+EXP_UBOOT=fd3bcaf56b261a05b95f40200e423cdc        # 0x000000 + 0x60000  (mtd0: boot0, OpenSBI, U-Boot, GPT)
+EXP_GPT=15dfcf19d9c011f0eede609502f507e5          # 0x05C000 + 0x4000   (in mtd0: protective MBR, header, entries)
+EXP_ENV=40bf7004859b68d82ee7caa51c90f20a          # 0xEA0000 + 0x10000  (mtd3: the only working bootcmd)
+EXP_MTD='mtd0: 00060000 00010000 "uboot"|mtd1: 00310000 00010000 "boot"|mtd2: 00b30000 00010000 "rootfs"|mtd3: 00010000 00010000 "env"|'
+MB=${1:-24}; FAIL=0
+mtd_of() { for n in /sys/class/mtd/mtd[0-9] /sys/class/mtd/mtd[0-9][0-9]; do [ "$(cat $n/name)" = "$1" ] && { echo "/dev/${n##*/}"; return; }; done; }
+check() {   # check NAME EXPECTED [SKIP_BLOCKS_OF_16K COUNT]
+    dev=$(mtd_of "$1"); [ -n "$dev" ] || { echo "FLASH $1: no mtd"; FAIL=1; return; }
+    if [ -n "$3" ]; then got=$(dd if="$dev" bs=16384 skip="$3" count="$4" 2>/dev/null | md5sum | cut -d' ' -f1); what="$1 GPT ($dev +0x5C000)"
+    else got=$(md5sum < "$dev" | cut -d' ' -f1); what="$1 ($dev)"; fi
+    if [ "$got" = "$2" ]; then echo "FLASH $what: md5 $got OK"
+    else echo "FLASH $what: md5 $got DIFFERS from the backup ($2)"; FAIL=1; fi
+}
+echo "== flash health (read-only partitions vs backups/fel_pre_fio.bin)"
+check uboot $EXP_UBOOT; check uboot $EXP_GPT 23 1; check env $EXP_ENV
+MTDS=$(tail -n +2 /proc/mtd | tr '\n' '|')
+if [ "$MTDS" = "$EXP_MTD" ]; then echo "MTD map: 4 MTDs uboot boot rootfs env at 0x0/0x60000/0x370000/0xEA0000 OK"
+else echo "MTD map DIFFERS: $MTDS (want $EXP_MTD)"; FAIL=1; fi
+RM=$(grep '^mtd:rootfs ' /proc/mounts | cut -d' ' -f2-4)
+if [ -n "$RM" ]; then echo "rootfs: mtd:rootfs on $RM; $(df -k "${RM%% *}" | awk 'NR==2 {print $2 " KiB, " $3 " used, " $4 " free"}')"
+else echo "rootfs: not mounted (rescue boot: no jffs2 or not ours on mtd2; not a flash-health failure)"; fi
+echo "== RAM: $MB MB through tmpfs (pattern from /dev/urandom, written, re-read, compared)"
+D=/tmp/selftest-ram; rm -rf $D; mkdir -p $D; mount -t tmpfs -o size=$((MB + 4))m tmpfs $D 2>/dev/null
+free_before=$(awk '/MemFree/ {print $2}' /proc/meminfo)
+h1=$(dd if=/dev/urandom bs=1048576 count=$MB 2>/dev/null | tee $D/pattern | md5sum | cut -d' ' -f1)
+sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+h2=$(md5sum < $D/pattern | cut -d' ' -f1)
+if [ "$h1" = "$h2" ]; then echo "RAM $MB MB write/read-back md5 $h1 OK (MemFree $free_before -> $(awk '/MemFree/ {print $2}' /proc/meminfo) kB during the test)"
+else echo "RAM $MB MB write/read-back MISMATCH ($h1 vs $h2): bad RAM or a page-cache fault"; FAIL=1; fi
+umount $D 2>/dev/null; rm -rf $D
+echo "== kernel: $(uname -r) $(uname -v | cut -d' ' -f1); $(cat /etc/c2air-version); uptime $(cut -d' ' -f1 /proc/uptime) s; MemFree $(awk '/MemFree/ {print $2}' /proc/meminfo) kB"
+dmesg | grep -i -E "oops|bug:|nobody cared|unhandled signal|error -[0-9]|timed out|timeout transferring" | tail -n 5 | sed 's/^/   dmesg: /'
+[ $FAIL -eq 0 ] && echo "SELFTEST PASS" || echo "SELFTEST FAIL"
+exit $FAIL

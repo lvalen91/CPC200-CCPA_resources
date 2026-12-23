@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0
+// Variant of c2air-v821b.dts, which is derived from f-io/LIVI sun300i-v821b-livi-link.dts
+// (https://github.com/f-io/LIVI; project GPL-3.0-or-later, upstream SPDX tag GPL-2.0 kept), read at 9.4.0.
+// Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
+// Modified 2026-10-17 to 2026-10-28.
+/*
+ * C2Air with mainline's five single-buffered USB endpoints (the iter1-6 default table). OPTIONAL
+ * "legacy" variant, built with `LEGACY=1 build.sh c2air`, kept for A/B against the default one-function
+ * double-buffered table (patches-ours/0007; measured iter6: host->board 50.9 vs 65.4 Mbit/s).
+ * Endpoint map here: ep1..ep5 each IN+OUT, 512 B single-buffered; NCM gets ep1in/ep1out/ep2in, FFS
+ * (alone) ep1in/ep1out as well. Revert = flash the default image.
+ */
+#include "c2air-v821b.dts"
+
+/ {
+	model = "Carlinkit C2Air (Allwinner V821B), legacy 5-endpoint USB FIFO variant";
+};
+
+&usb_otg {
+	c2air,legacy-5ep-fifo;
+};

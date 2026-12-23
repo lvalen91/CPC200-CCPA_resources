@@ -1,0 +1,32 @@
+# tracer: nop
+#
+# entries-in-buffer/entries-written: 14/40   #P:1
+#
+#                                _-----=> irqs-off/BH-disabled
+#                               / _----=> need-resched
+#                              | / _---=> hardirq/softirq
+#                              || / _--=> preempt-depth
+#                              ||| / _-=> migrate-disable
+#                              |||| /     delay
+#           TASK-PID     CPU#  |||||  TIMESTAMP  FUNCTION
+#              | |         |   |||||     |         |
+         swapper-1       [000] .....     0.100000: initcall_level: level=core
+         swapper-1       [000] .....     0.100100: initcall_start: func=fast_init+0x0/0x20
+         swapper-1       [000] .....     0.100200: initcall_finish: func=fast_init+0x0/0x20 ret=0
+         swapper-1       [000] .....     0.200000: initcall_level: level=device
+         swapper-1       [000] .....     0.200100: initcall_start: func=slow_init+0x0/0x40
+         swapper-1       [000] .....     0.202100: initcall_finish: func=slow_init+0x0/0x40 ret=0
+         swapper-1       [000] .....     0.202200: initcall_start: func=mid_init+0x0/0x30
+         swapper-1       [000] .....     0.202500: initcall_finish: func=mid_init+0x0/0x30 ret=-19
+          <idle>-0       [000] d.h1.    12.345678: irq_handler_entry: irq=27 name=musb-hdrc.1.auto
+          <idle>-0       [000] d.h1.    12.345680: musb_isr: musb-hdrc.1.auto: usb 00, tx 0002, rx 0000
+          <idle>-0       [000] d.h1.    12.345685: usb_gadget_giveback_request: ep1in: length 1500/1500 sgs 0/0 stream 0 zsI status 0 --> 0
+          <idle>-0       [000] d.h1.    12.345690: irq_handler_exit: irq=27 ret=handled
+        usb_perf-123     [000] ...1.    12.345700: usb_ep_queue: ep1in: length 0/1500 sgs 0/0 stream 0 zsI status -115 --> 0
+        usb_perf-123     [000] ...1.    12.345710: usb_ep_queue: ep1in: length 0/1500 sgs 0/0 stream 0 zsI status -115 --> 0
+          <idle>-0       [000] d.h1.    12.345800: irq_handler_entry: irq=27 name=musb-hdrc.1.auto
+          <idle>-0       [000] d.h1.    12.345815: usb_gadget_giveback_request: ep1in: length 1500/1500 sgs 0/0 stream 0 zsI status 0 --> 0
+          <idle>-0       [000] d.h1.    12.345820: irq_handler_exit: irq=27 ret=handled
+        usb_perf-123     [000] ...1.    12.345900: usb_ep_queue: ep1in: length 0/1500 sgs 0/0 stream 0 zsI status -115 --> 0
+          <idle>-0       [000] d.h1.    12.346000: irq_handler_entry: irq=1 name=ttyS0
+          <idle>-0       [000] d.h1.    12.346005: irq_handler_exit: irq=1 ret=handled

@@ -1,0 +1,17 @@
+#!/bin/sh
+# zig cc wrapper: riscv32-linux-musl target for busybox / mtd-utils.
+#  - translates GCC-style -Wp,-MD,<file> into -MD -MF <file>
+#  - drops flags zig cc / zig ld do not implement (busybox trylink probes these)
+n=$#; i=0
+while [ $i -lt $n ]; do
+  a=$1; shift
+  case "$a" in
+    -Wp,-MD,*)        set -- "$@" -MD -MF "${a#-Wp,-MD,}" ;;
+    -Wl,--warn-common|-Wl,-Map,*|-Wl,--verbose|-Wl,--sort-common|-Wl,--sort-section,*) : ;;
+    -finline-limit=*|-falign-jumps=*|-falign-labels=*|-static-libgcc) : ;;
+    *)                set -- "$@" "$a" ;;
+  esac
+  i=$((i+1))
+done
+exec /usr/bin/zig cc -target riscv32-linux-musl \
+     -Wno-unused-command-line-argument -Wno-ignored-optimization-argument -fno-strict-aliasing -fwrapv "$@" -O0

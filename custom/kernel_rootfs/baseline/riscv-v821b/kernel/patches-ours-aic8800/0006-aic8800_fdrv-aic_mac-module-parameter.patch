@@ -1,0 +1,58 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] aic8800_fdrv: aic_mac module parameter for a stable wlan MAC
+
+rwnx_cfg80211_init() asks the firmware for the efuse MAC (rwnx_send_get_macaddr_req); on the C2Air it
+comes back blank, so the SDK's fallback 88:00:33:77 + get_random_bytes() became the permanent address
+of every load (perm_addr, wlan0, and the p2p/AP addresses derived from it with bit 1 and vif_idx << 2).
+A charp parameter aic_mac=xx:xx:xx:xx:xx:xx, validated with mac_pton() + is_valid_ether_addr(),
+replaces that: radio-up computes it once (U-Boot env wifi_mac= / mac=, /mnt/logo/radio.conf wifi_mac,
+else a locally administered address hashed from the SoC SID) and passes it on every insmod, so the
+address survives rmmod/insmod, radio-reset and reboots. A programmed efuse would be overridden too
+(logged); without the parameter the SDK behaviour is unchanged and the random case is now logged once
+at KERN_INFO. CONFIG_USE_CUSTOMER_MAC (the Rockchip/Allwinner vendor hooks) stays n.
+---
+diff -ruN a/aic8800_fdrv/rwnx_main.c b/aic8800_fdrv/rwnx_main.c
+--- a/aic8800_fdrv/rwnx_main.c	2026-10-19 10:06:20
++++ b/aic8800_fdrv/rwnx_main.c	2026-10-19 10:23:58
+@@ -22,6 +22,7 @@
+ #include <linux/if_arp.h>
+ #include <linux/ctype.h>
+ #include <linux/random.h>
++#include <linux/hex.h>	/* mac_pton(), C2Air aic_mac */
+ #include <linux/vmalloc.h>
+ #include "rwnx_defs.h"
+ #include "rwnx_dini.h"
+@@ -537,6 +538,13 @@
+ extern uint8_t scanning;
+ int aicwf_dbg_level = LOGERROR;
+ module_param(aicwf_dbg_level, int, 0660);
++/* C2Air: the chip's efuse MAC is blank on this board, and the SDK then uses 88:00:33:77:xx:xx with two
++ * random bytes per module load. radio-up passes a stable, locally administered address here (derived
++ * from the SoC SID, or the wifi_mac override of the U-Boot env / radio.conf): it becomes perm_addr, so
++ * wlan0 and the p2p/AP interfaces derived from it keep the same identity across loads and reboots. */
++static char *aic_mac;
++module_param(aic_mac, charp, 0444);
++MODULE_PARM_DESC(aic_mac, "wlan0 MAC address xx:xx:xx:xx:xx:xx (replaces the efuse/random default)");
+ #ifdef CONFIG_DYNAMIC_PWR
+ int dynamic_pwr = 1;
+ module_param(dynamic_pwr, int, 0660);
+@@ -6375,6 +6383,19 @@
+ 	}else{
+         memcpy(init_conf.mac_addr, dflt_mac, ETH_ALEN);
+     }
++	/* C2Air: a stable address from userspace wins over the efuse and over the random default */
++	if (aic_mac && *aic_mac) {
++		u8 param_mac[ETH_ALEN];
++		if (mac_pton(aic_mac, param_mac) && is_valid_ether_addr(param_mac)) {
++			memcpy(init_conf.mac_addr, param_mac, ETH_ALEN);
++			printk(KERN_INFO "aic8800: wlan MAC %pM from aic_mac (efuse %s)\n", param_mac,
++			       (mac_addr_efuse[0] | mac_addr_efuse[1] | mac_addr_efuse[2] | mac_addr_efuse[3]) ? "programmed, overridden" : "blank");
++		} else {
++			printk(KERN_ERR "aic8800: aic_mac '%s' is not a valid unicast MAC, using %pM\n", aic_mac, init_conf.mac_addr);
++		}
++	} else if (!(mac_addr_efuse[0] | mac_addr_efuse[1] | mac_addr_efuse[2] | mac_addr_efuse[3])) {
++		printk(KERN_INFO "aic8800: wlan MAC %pM is the random default (blank efuse, no aic_mac)\n", init_conf.mac_addr);
++	}
+ 
+ 
+ 	AICWFDBG(LOGINFO, "get macaddr: %02x:%02x:%02x:%02x:%02x:%02x\r\n",

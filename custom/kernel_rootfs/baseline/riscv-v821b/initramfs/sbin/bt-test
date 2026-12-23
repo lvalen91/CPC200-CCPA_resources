@@ -1,0 +1,43 @@
+#!/bin/sh
+# bt-test [attach|detach|raw [SECS]]: the AIC8800 BT core on ttyS1 (H4, 500000 8N1 RTS/CTS, hardware.md 4),
+# the iter3-12 check name kept as a thin wrapper over the radio scripts. Iteration 14: one attach path and one
+# detach path only, the same ones radio-up/radio-down use (iter13's own `bt-attach -t 0` round trip closed the
+# port with hci0 still up, which makes the kernel send an HCI_Reset after the line discipline is gone:
+# "Bluetooth: hci0: Opcode 0x0c03 failed: -110" and a 2 s wait; bt-attach now takes hci0 down first).
+#   bt-test          = radio-up bt when hci0 is not attached (host driver, bsp, fdrv = the BT firmware,
+#                      bt-attach: HCI_Reset readiness loop, stable BD address, H4, HCIDEVUP, health check):
+#                      "RESULT: PASS" on exit 0, hci0 stays attached (bt-test detach releases it).
+#                      Attached already: PASS with the address.
+#   bt-test attach   = radio-up bt
+#   bt-test detach   = radio-down bt (HCIDEVDOWN, SIGTERM to the holder; BT-only state -> chip off)
+#   bt-test raw [S]  the raw port round trip, for a detached hci0 with the firmware loaded (after
+#                      radio-down bt): bt-attach -t S (default 0) = HCI_Reset reply, attach, hold S s,
+#                      HCIDEVDOWN, close. No "Opcode 0x0c03 failed" expected in dmesg afterwards.
+[ -r /etc/radio.conf ] && . /etc/radio.conf
+P=${BT_UART:-/dev/ttyS1}
+[ -c $P ] || { echo "no $P"; exit 1; }
+case $1 in
+    attach) exec radio-up bt ;;
+    detach) exec radio-down bt ;;
+    raw)
+        grep -q '^aic8800_fdrv ' /proc/modules 2>/dev/null || { echo "aic8800_fdrv not loaded: the BT core has no firmware (radio-up bt; radio-down bt; bt-test raw)"; echo "RESULT: FAIL (no firmware)"; exit 3; }
+        [ -d /sys/class/bluetooth/hci0 ] && { echo "hci0 is attached (holder $(cat /tmp/bt-attach.pid 2>/dev/null)): bt-test detach first"; echo "RESULT: FAIL (hci0 attached)"; exit 1; }
+        echo "== before: $(grep -E '^1:' /proc/tty/driver/serial_8250)"
+        bt-attach -d $P -b "${BT_BAUD:-500000}" -f "${BT_FLOW:-1}" -r "${BT_RETRIES:-20}" -i "${BT_RETRY_MS:-500}" -t "${2:-0}"; rc=$?
+        echo "== after:  $(grep -E '^1:' /proc/tty/driver/serial_8250)"
+        case $rc in
+            0) echo "RESULT: PASS (HCI_Reset answered, attached, hci0 down, port released; dmesg | grep 'Opcode 0x0c03' must stay empty)" ;;
+            3) echo "RESULT: FAIL (no Command Complete: no firmware on the BT core or wrong baud/flow; try bt-attach -f 0)" ;;
+            *) echo "RESULT: FAIL (bt-attach exit $rc)" ;;
+        esac
+        exit $rc ;;
+    "") ;;
+    *) echo "usage: bt-test [attach|detach|raw [SECS]]"; exit 1 ;;
+esac
+if [ -d /sys/class/bluetooth/hci0 ]; then
+    echo "RESULT: PASS (hci0 attached: $(hcitool dev 2>/dev/null | sed -n 's/^[[:space:]]*hci0[[:space:]]*//p'); bt-test detach releases it)"
+    exit 0
+fi
+radio-up bt; rc=$?
+echo "RESULT: $( [ $rc -eq 0 ] && echo PASS || echo FAIL) (radio-up bt exit $rc; hci0 stays attached, bt-test detach = radio-down bt; radio-status for the details)"
+exit $rc

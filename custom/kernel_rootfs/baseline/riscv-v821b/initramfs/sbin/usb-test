@@ -1,0 +1,36 @@
+#!/bin/sh
+# usb-test [SECONDS]: proves the production composition from the maintenance one and comes back by itself.
+# From ncm mode: `usb-mode ocbm` (ffs.ocbm only, ffs-desc as the stand-in daemon: one vendor interface
+# FF/F0, bulk IN + bulk OUT), SECONDS (default 30) in that mode so the host enumerates and configures it,
+# then `usb-mode ncm`. Detached; the NCM link drops at the first switch and returns at the second.
+# Result in /tmp/usb-test.log: PASS = ocbm bound AND the host configured it AND ffs-desc reported both
+# hardware endpoints (expected ep1in 0x81 / ep1out 0x01 with the one-function table, 0x83/0x02 with the
+# default 5-endpoint table: hardware.md 8) AND ncm came back. The two compositions are never bound together
+# (owner design). Endpoint budget per mode: ncm 2 IN + 1 OUT, ocbm 1 IN + 1 OUT.
+T=${1:-30}; L=/tmp/usb-test.log; FL=/tmp/ffs-desc.log; G=/sys/kernel/config/usb_gadget/c2air
+case $T in ''|*[!0-9]*) echo "usage: usb-test [SECONDS]"; exit 1 ;; esac
+[ -d $G ] || { echo "usb-test: no gadget (net-up first)"; exit 1; }
+if [ -z "$USB_TEST_BG" ]; then
+    USB_TEST_BG=1 setsid sh "$0" "$T" > $L 2>&1 < /dev/null &
+    echo "usb-test: ocbm for $T s then back to ncm, in the background; the NCM link drops now. Then: cat $L"
+    exit 0
+fi
+t() { cut -d' ' -f1 /proc/uptime; }
+echo "== usb-test: ocbm for $T s, $(date)"
+USB_MODE_BG=1 sh /sbin/usb-mode ocbm 1 > /tmp/usb-mode.log 2>&1; R1=$?
+cat /tmp/usb-mode.log
+OK_OCBM=0; grep -q "RESULT: PASS" /tmp/usb-mode.log && OK_OCBM=1
+EPS=$(grep -c 'hardware endpoint address' $FL 2>/dev/null)
+ALIVE=0; pgrep -f ffs-desc > /dev/null 2>&1 && ALIVE=1
+sleep "$T"
+echo "$(t) == back to ncm"
+USB_MODE_BG=1 sh /sbin/usb-mode ncm 1 > /tmp/usb-mode.log 2>&1
+cat /tmp/usb-mode.log
+OK_NCM=0; grep -q "RESULT: PASS" /tmp/usb-mode.log && OK_NCM=1
+echo "== dmesg:"; dmesg | grep -i -E "musb|gadget|composite|ncm|ffs|endpoint|configur|unhandled signal" | tail -n 20
+WHY=
+[ $OK_OCBM -eq 1 ] || WHY="$WHY; ocbm mode did not configure"
+[ "${EPS:-0}" -ge 2 ] || WHY="$WHY; ffs-desc reported $EPS endpoint line(s) (needs 2)"
+[ $ALIVE -eq 1 ] || WHY="$WHY; ffs-desc not alive during the window"
+[ $OK_NCM -eq 1 ] || WHY="$WHY; ncm did not come back (net-down; net-up)"
+[ -z "$WHY" ] && echo "== RESULT ocbm: PASS" || echo "== RESULT ocbm: FAIL (${WHY#; })"

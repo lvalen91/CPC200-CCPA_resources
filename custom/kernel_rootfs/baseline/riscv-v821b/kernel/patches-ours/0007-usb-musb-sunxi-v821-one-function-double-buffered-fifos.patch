@@ -1,0 +1,58 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] usb: musb: sunxi: one-function double-buffered bulk pair for the V821 (C2Air)
+
+The C2Air runs one gadget function at a time (NCM for maintenance or the OCBM FunctionFS), so one
+bulk pair carries all traffic. The vendor UDC on this SoC double-buffers its bulk pair (1024-byte
+FIFOs in its endpoint table); use a table with ep1 double-buffered in both directions plus a 64-byte
+interrupt IN endpoint for the NCM notifications, 2176 bytes of FIFO RAM inside the 5120 the vendor
+layout proves. Measured on the board: host->board 50.9 -> 65.4 Mbit/s and the CPU no longer the limit
+in that direction. The DT property c2air,legacy-5ep-fifo keeps the five single-buffered endpoints.
+---
+--- a/drivers/usb/musb/sunxi.c
++++ b/drivers/usb/musb/sunxi.c
+@@ -663,6 +663,34 @@
+ 	.dyn_fifo	= true,
+ 	/* Two FIFOs per endpoint, plus ep_0. */
+ 	.num_eps	= (ARRAY_SIZE(sunxi_musb_mode_cfg_5eps) / 2) + 1,
++	.ram_bits	= SUNXI_MUSB_RAM_BITS,
++};
++
++/*
++ * C2Air (V821): the product runs ONE gadget function at a time (NCM for maintenance or the OCBM
++ * FunctionFS), so a single bulk pair carries all data. The vendor UDC double-buffers its bulk pair
++ * (1024-byte FIFOs at 0x600/0xa00 in its endpoint table) and uses FIFO RAM up to 0x1400: this table
++ * gives ep1 double packet buffering in both directions (the controller keeps a second 512-byte packet
++ * in flight while the CPU is in the previous interrupt) and one 64-byte interrupt IN endpoint for the
++ * NCM notifications. FIFO RAM used: 64 + 1024 + 1024 + 64 = 2176 bytes, inside the vendor-proven 5120.
++ * Endpoint map: NCM = ep1in bulk, ep1out bulk, ep2in interrupt; FFS = ep1in bulk, ep1out bulk.
++ * Measured (C2Air iter6, host Mac, TCP over NCM): host->board 50.9 -> 65.4 Mbit/s with the board
++ * going from 0 to 62 %% idle; board->host +14 %% at equal NTB window. The default since iter7; the
++ * DT property c2air,legacy-5ep-fifo selects mainline's five single-buffered endpoints instead.
++ */
++static const struct musb_fifo_cfg sunxi_musb_mode_cfg_v821_dpb[] = {
++	MUSB_EP_FIFO_DOUBLE(1, FIFO_TX, 512),
++	MUSB_EP_FIFO_DOUBLE(1, FIFO_RX, 512),
++	MUSB_EP_FIFO_SINGLE(2, FIFO_TX, 64),
++};
++
++static const struct musb_hdrc_config sunxi_musb_hdrc_config_v821_dpb = {
++	.fifo_cfg       = sunxi_musb_mode_cfg_v821_dpb,
++	.fifo_cfg_size  = ARRAY_SIZE(sunxi_musb_mode_cfg_v821_dpb),
++	.multipoint	= true,
++	.dyn_fifo	= true,
++	/* ep0 plus ep1 (both directions) and ep2 (TX only) */
++	.num_eps	= 3,
+ 	.ram_bits	= SUNXI_MUSB_RAM_BITS,
+ };
+ 
+@@ -725,6 +753,10 @@
+ 		return -EINVAL;
+ 
+ 	pdata.config = cfg->hdrc_config;
++	/* C2Air: the one-function double-buffered table is the default; the legacy image keeps the 5-ep one */
++	if (of_device_is_compatible(pdev->dev.of_node, "allwinner,sun300i-v821-musb") &&
++	    !of_property_read_bool(pdev->dev.of_node, "c2air,legacy-5ep-fifo"))
++		pdata.config = &sunxi_musb_hdrc_config_v821_dpb;
+ 
+ 	glue->dev = &pdev->dev;
+ 	INIT_WORK(&glue->work, sunxi_musb_work);

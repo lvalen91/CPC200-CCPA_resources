@@ -1,0 +1,293 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] aic8800: linux 7.3 cfg80211 gives the driver its cookies
+
+Linux 7.3 moves cookie allocation for mgmt_tx, remain_on_channel and the
+station probe from the driver into cfg80211. The driver now gets the cookie
+by value and must report it back unchanged:
+
+- mgmt_tx() and remain_on_channel() take "u64 cookie" in place of "u64 *".
+- probe_client() is gone. probe_peer() takes the cookie by value.
+- cfg80211_probe_status() takes a link_id. Use -1: no MLO link.
+
+The RoC element and the software TX header now keep the cookie. The RX path
+reports roc_elem->cookie for ready_on_channel and for the expiry. TX status
+reports sw_txhdr->cookie. A 0 cookie means a no-ACK frame from cfg80211 or a
+frame of the driver itself (TDLS, data path). For a 0 cookie the driver
+reports the skb address, as before. cfg80211_assign_cookie() never returns 0.
+
+Each change is under LINUX_VERSION_CODE >= 7.3.0. A build for 7.2 takes the
+old code paths without change. LIVI's aic8800/0001-kernel-7.4-api.patch
+(https://github.com/f-io/LIVI) makes the same API move on its own SDK tree
+and was read for comparison. That patch does not apply to the 0509 tree.
+---
+diff -ruN a/aic8800_fdrv/rwnx_defs.h b/aic8800_fdrv/rwnx_defs.h
+--- a/aic8800_fdrv/rwnx_defs.h	2026-12-22 13:48:29.913547223 -0900
++++ b/aic8800_fdrv/rwnx_defs.h	2026-12-22 13:54:04.130685292 -0900
+@@ -602,6 +602,8 @@
+ 	bool mgmt_roc;
+ 	/* Indicate if we have switch on the RoC channel */
+ 	bool on_chan;
++	/* Cookie that cfg80211 knows this RoC by (from cfg80211 since linux 7.3) */
++	u64 cookie;
+ };
+ 
+ /* Structure containing channel survey information received from MAC */
+diff -ruN a/aic8800_fdrv/rwnx_main.c b/aic8800_fdrv/rwnx_main.c
+--- a/aic8800_fdrv/rwnx_main.c	2026-12-22 13:48:29.981547725 -0900
++++ b/aic8800_fdrv/rwnx_main.c	2026-12-22 13:54:04.138683624 -0900
+@@ -3200,7 +3200,10 @@
+ 	   spin_unlock_bh(&rwnx_vif->rwnx_hw->cb_lock);
+ 
+        printk(KERN_DEBUG "sta %pM found = %d\n", mac, found);
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0)
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++       /* link_id -1: not an MLO link */
++       cfg80211_probe_status(rwnx_vif->ndev, mac, rwnx_vif->sta_probe.probe_id, -1, found, 0, false, GFP_ATOMIC);
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0)
+        if(found)
+                cfg80211_probe_status(rwnx_vif->ndev, mac, (u64)rwnx_vif->sta_probe.probe_id, 1, 0, false, GFP_ATOMIC);
+        else
+@@ -3212,7 +3215,9 @@
+                 cfg80211_probe_status(rwnx_vif->ndev, mac, (u64)rwnx_vif->sta_probe.probe_id, 0, GFP_ATOMIC);
+ 
+ #endif
++#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+        rwnx_vif->sta_probe.probe_id ++;
++#endif
+ }
+ /**
+  * @change_station: Modify a given station. Note that flags changes are not much
+@@ -3689,8 +3694,13 @@
+  * @probe_client: probe an associated client, must return a cookie that it
+  *	later passes to cfg80211_probe_status().
+  */
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++int rwnx_cfg80211_probe_peer(struct wiphy *wiphy, struct net_device *dev,
++			const u8 *peer, u64 cookie)
++#else
+ int rwnx_cfg80211_probe_client(struct wiphy *wiphy, struct net_device *dev,
+ 			const u8 *peer, u64 *cookie)
++#endif
+ {
+ //       struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+        struct rwnx_vif *vif = netdev_priv(dev);
+@@ -3713,9 +3723,14 @@
+ 
+ 
+        memcpy(vif->sta_probe.sta_mac_addr, peer, 6);
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++       vif->sta_probe.probe_id = cookie;
++#endif
+        queue_work(vif->sta_probe.apmprobesta_wq, &vif->sta_probe.apmprobestaWork);
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+        *cookie = vif->sta_probe.probe_id;
++#endif
+ 
+        return 0;
+ 
+@@ -3953,6 +3968,11 @@
+ 	roc_elem->duration = duration;
+ 	roc_elem->mgmt_roc = mgmt_roc_flag;
+ 	roc_elem->on_chan = false;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++	roc_elem->cookie = *cookie;
++#else
++	roc_elem->cookie = rwnx_hw->roc_cookie_cnt;
++#endif
+ 
+ 	/* Initialize the OFFCHAN TX queue to allow off-channel transmissions */
+ 	rwnx_txq_offchan_init(rwnx_vif);
+@@ -3963,8 +3983,10 @@
+ 
+ 	/* If no error, keep all the information for handling of end of procedure */
+ 	if (error == 0) {
++#if LINUX_VERSION_CODE < KERNEL_VERSION(7, 3, 0)
+ 		/* Set the cookie value */
+-		*cookie = (u64)(rwnx_hw->roc_cookie_cnt);
++		*cookie = roc_elem->cookie;
++#endif
+ 		if (roc_cfm.status) {
+ 			// failed to roc
+ 			rwnx_hw->roc_elem = NULL;
+@@ -3986,10 +4008,17 @@
+ static int
+ rwnx_cfg80211_remain_on_channel(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 								struct ieee80211_channel *chan,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++								unsigned int duration, u64 cookie, const u8 *rx_addr)
++{
++	return rwnx_cfg80211_remain_on_channel_(wiphy, wdev, chan, duration, &cookie, false);
++}
++#else
+ 								unsigned int duration, u64 *cookie, const u8 *rx_addr)
+ {
+ 	return rwnx_cfg80211_remain_on_channel_(wiphy, wdev, chan, duration, cookie, false);
+ }
++#endif
+ 
+ /**
+  * @cancel_remain_on_channel: Cancel an on-going remain-on-channel operation.
+@@ -4127,7 +4156,11 @@
+ /**
+  * @mgmt_tx: Transmit a management frame.
+  */
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++static int rwnx_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
++								 struct cfg80211_mgmt_tx_params *params,
++								 u64 cookie)
++#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
+ static int rwnx_cfg80211_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
+ 								 struct cfg80211_mgmt_tx_params *params,
+ 								 u64 *cookie)
+@@ -4217,14 +4250,14 @@
+ 			return -EINVAL;
+ 		}
+ 	} else {
+-		u64 cookie;
++		u64 roc_cookie = 0;
+ 		int error;
+ 
+ 		printk(KERN_DEBUG "mgmt rx remain on chan\n");
+ 
+ 		/* Start a ROC procedure for 30ms */
+ 		error = rwnx_cfg80211_remain_on_channel_(wiphy, wdev, channel,
+-												30, &cookie, true);
++												30, &roc_cookie, true);
+ 		if (error) {
+ 			printk(KERN_ERR "mgmt rx chan err\n");
+ 			return error;
+@@ -4239,7 +4272,9 @@
+ 	#endif
+ 
+ send_frame:
+-	#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
++	#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++	return rwnx_start_mgmt_xmit(rwnx_vif, rwnx_sta, params, offchan, &cookie);
++	#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
+ 	return rwnx_start_mgmt_xmit(rwnx_vif, rwnx_sta, params, offchan, cookie);
+ 	#else
+ 	return rwnx_start_mgmt_xmit(rwnx_vif, rwnx_sta, channel, offchan, wait, buf, len, no_cck, dont_wait_for_ack, cookie);
+@@ -5652,7 +5687,11 @@
+ 	.change_beacon = rwnx_cfg80211_change_beacon,
+ 	.stop_ap = rwnx_cfg80211_stop_ap,
+ 	.set_monitor_channel = rwnx_cfg80211_set_monitor_channel,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++	.probe_peer = rwnx_cfg80211_probe_peer,
++#else
+ 	.probe_client = rwnx_cfg80211_probe_client,
++#endif
+ //	.mgmt_frame_register = rwnx_cfg80211_mgmt_frame_register,
+ 	.set_wiphy_params = rwnx_cfg80211_set_wiphy_params,
+ 	.set_txq_params = rwnx_cfg80211_set_txq_params,
+diff -ruN a/aic8800_fdrv/rwnx_msg_rx.c b/aic8800_fdrv/rwnx_msg_rx.c
+--- a/aic8800_fdrv/rwnx_msg_rx.c	2026-12-22 13:48:29.977547695 -0900
++++ b/aic8800_fdrv/rwnx_msg_rx.c	2026-12-22 13:54:04.134684458 -0900
+@@ -127,7 +127,7 @@
+ 			/* If mgmt_roc is true, remain on channel has been started by ourself */
+ 			if (!roc_elem->mgmt_roc) {
+ 				/* Inform the host that we have switch on the indicated off-channel */
+-				cfg80211_ready_on_channel(roc_elem->wdev, (u64)(rwnx_hw->roc_cookie_cnt),
++				cfg80211_ready_on_channel(roc_elem->wdev, roc_elem->cookie,
+ 									  roc_elem->chan, roc_elem->duration, GFP_ATOMIC);
+ 			}
+ 
+@@ -236,7 +236,7 @@
+ 	/* If RoC has been cancelled before we switched on channel, do not call cfg80211 */
+ 	if (!roc_elem->mgmt_roc && roc_elem->on_chan) {
+ 		/* Inform the host that off-channel period has expired */
+-		cfg80211_remain_on_channel_expired(roc_elem->wdev, (u64)(rwnx_hw->roc_cookie_cnt),
++		cfg80211_remain_on_channel_expired(roc_elem->wdev, roc_elem->cookie,
+ 										   roc_elem->chan, GFP_ATOMIC);
+ 	}
+ 
+diff -ruN a/aic8800_fdrv/rwnx_tdls.c b/aic8800_fdrv/rwnx_tdls.c
+--- a/aic8800_fdrv/rwnx_tdls.c	2026-12-22 13:48:29.969547636 -0900
++++ b/aic8800_fdrv/rwnx_tdls.c	2026-12-22 13:54:04.134684458 -0900
+@@ -749,7 +749,7 @@
+ 					  initiator, extra_ies, extra_ies_len, oper_class, chandef);
+ 
+ 	if (action_code == WLAN_PUB_ACTION_TDLS_DISCOVER_RES) {
+-		u64 cookie;
++		u64 cookie = 0;
+ 		#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
+ 		struct cfg80211_mgmt_tx_params params;
+ 
+diff -ruN a/aic8800_fdrv/rwnx_tx.c b/aic8800_fdrv/rwnx_tx.c
+--- a/aic8800_fdrv/rwnx_tx.c	2026-12-22 13:48:29.977547695 -0900
++++ b/aic8800_fdrv/rwnx_tx.c	2026-12-22 13:54:04.134684458 -0900
+@@ -1306,6 +1306,7 @@
+ 
+ 	sw_txhdr->txq		= txq;
+ 	sw_txhdr->frame_len = frame_len;
++	sw_txhdr->cookie = 0;
+ 	sw_txhdr->rwnx_sta	= sta;
+ 	sw_txhdr->rwnx_vif	= rwnx_vif;
+ 	sw_txhdr->skb		= skb;
+@@ -1526,6 +1527,7 @@
+ 
+ 	sw_txhdr->txq       = txq;
+ 	sw_txhdr->frame_len = frame_len;
++	sw_txhdr->cookie = 0;
+ 	sw_txhdr->rwnx_sta  = sta;
+ 	sw_txhdr->rwnx_vif  = rwnx_vif;
+ 	sw_txhdr->skb       = skb;
+@@ -1701,6 +1703,7 @@
+ 	txhdr->sw_hdr = sw_txhdr;
+ 	sw_txhdr->txq = txq;
+ 	sw_txhdr->frame_len = frame_len;
++	sw_txhdr->cookie = 0;
+ 	sw_txhdr->rwnx_sta = sta;
+ 	sw_txhdr->rwnx_vif = rwnx_vif;
+ 	sw_txhdr->skb = skb;
+@@ -2055,6 +2058,7 @@
+     txhdr->sw_hdr = sw_txhdr;
+     sw_txhdr->txq = txq;
+     sw_txhdr->frame_len = frame_len;
++    sw_txhdr->cookie = 0;
+     sw_txhdr->rwnx_sta = sta;
+     sw_txhdr->rwnx_vif = vif;
+     sw_txhdr->skb = skb_mgmt;
+@@ -2189,7 +2193,12 @@
+ 		return -ENOMEM;
+ 	}
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
++	if (!*cookie)
++		*cookie = (unsigned long)skb;
++#else
+ 	*cookie = (unsigned long)skb;
++#endif
+ 
+ 	/*
+ 	 * Move skb->data pointer in order to reserve room for rwnx_txhdr
+@@ -2253,6 +2262,7 @@
+ 
+ 	sw_txhdr->txq = txq;
+ 	sw_txhdr->frame_len = frame_len;
++	sw_txhdr->cookie = *cookie;
+ 	sw_txhdr->rwnx_sta = sta;
+ 	sw_txhdr->rwnx_vif = vif;
+ 	sw_txhdr->skb = skb;
+@@ -2393,7 +2403,7 @@
+ 
+ 		if(found){
+ 			cfg80211_mgmt_tx_status(&sw_txhdr->rwnx_vif->wdev,
+-								(unsigned long)skb,
++								sw_txhdr->cookie ? sw_txhdr->cookie : (unsigned long)skb,
+ 								(skb->data + sw_txhdr->headroom),
+ 								sw_txhdr->frame_len,
+ 								rwnx_txst.acknowledged,
+diff -ruN a/aic8800_fdrv/rwnx_tx.h b/aic8800_fdrv/rwnx_tx.h
+--- a/aic8800_fdrv/rwnx_tx.h	2026-12-22 13:48:29.921547282 -0900
++++ b/aic8800_fdrv/rwnx_tx.h	2026-12-22 13:54:04.134684458 -0900
+@@ -125,6 +125,8 @@
+ #endif
+ 	u32 need_cfm;
+ 	struct sk_buff *skb;
++	/* Cookie for cfg80211_mgmt_tx_status(); 0 = report the skb address, as before */
++	u64 cookie;
+ 
+ 	size_t map_len;
+ 	dma_addr_t dma_addr;

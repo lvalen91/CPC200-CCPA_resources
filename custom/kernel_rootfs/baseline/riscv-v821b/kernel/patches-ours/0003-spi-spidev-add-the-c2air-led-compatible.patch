@@ -1,0 +1,26 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] spi: spidev: add the C2Air LED chain compatible
+
+The WS2812-type chain on SPI1 MOSI is driven from userspace (ledset) through /dev/spidev1.0; an
+own compatible keeps the board DTS independent of the livi,v821b-led string f-io added. Since
+iteration 10 this applies on the vanilla table: f-io's 0008 (the `livi,v821b-led` entries, dead on
+this board) is left out of our profiles by build.sh (SKIP_FIO), so the context no longer carries it.
+---
+--- a/drivers/spi/spidev.c
++++ b/drivers/spi/spidev.c
+@@ -690,6 +690,7 @@
+ 	{ .name = /* dh */ "dhcom-board" },
+ 	{ .name = /* elgin */ "jg10309-01" },
+ 	{ .name = /* gocontroll */ "moduline-module-slot"},
++	{ .name = /* carlinkit */ "c2air-led" },
+ 	{ .name = /* lineartechnology */ "ltc2488" },
+ 	{ .name = /* lwn */ "bk4" },
+ 	{ .name = /* lwn */ "bk4-spi" },
+@@ -723,6 +724,7 @@
+ 	{ .compatible = "dh,dhcom-board", .data = &spidev_of_check },
+ 	{ .compatible = "elgin,jg10309-01", .data = &spidev_of_check },
+ 	{ .compatible = "gocontroll,moduline-module-slot", .data = &spidev_of_check},
++	{ .compatible = "carlinkit,c2air-led", .data = &spidev_of_check },
+ 	{ .compatible = "lineartechnology,ltc2488", .data = &spidev_of_check },
+ 	{ .compatible = "lwn,bk4", .data = &spidev_of_check },
+ 	{ .compatible = "lwn,bk4-spi", .data = &spidev_of_check },

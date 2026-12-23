@@ -1,0 +1,4799 @@
+From: c2air kernel work <c2air@local>
+Subject: [PATCH] aic8800: give every level-less printk a level (debug, errors stay errors)
+
+The driver has hundreds of bare printk() calls (firmware paths, patch-table loads, state changes) that
+land at MESSAGE_LOGLEVEL_DEFAULT (4) and fill dmesg and the 115200-baud console on every Wi-Fi load
+(26 lines per wifi-test on the C2Air, iter5 live). Mechanical change, regenerated for the 0509 SDK tree
+by src/kernel/gen-aic-printk-levels.py (the iter5-11 rule): printk(" -> printk(KERN_DEBUG " except
+lines whose text mentions fail/err/warn/invalid/timeout/not found/cannot, which become KERN_ERR; the
+three printk(MD5PINRT ...) firmware checksum dumps become KERN_DEBUG. The AICWFDBG() macro output
+(module parameter aicwf_dbg_level) is untouched. Only the files the C2Air build compiles are touched
+(no btsdio/aic_btsdio: CONFIG_SDIO_BT=n; no aicwf_usb/usb_host; no aic_br_ext, rwnx_testmode,
+aicwf_firmware_array, btlpm; rwnx_debugfs/rwnx_fw_trace stay, built with AIC_DEBUGFS=1).
+This pass: 453 debug, 179 error, 4 md5 dumps.
+---
+diff -ruN a/aic8800_bsp/aic8800d80_compat.c b/aic8800_bsp/aic8800d80_compat.c
+--- a/aic8800_bsp/aic8800d80_compat.c	2026-10-19 08:52:59
++++ b/aic8800_bsp/aic8800d80_compat.c	2026-10-19 10:06:20
+@@ -33,7 +33,7 @@
+ 	for (cnt = 0; cnt < syscfg_num; cnt++) {
+ 		ret = rwnx_send_dbg_mem_write_req(sdiodev, aicbsp_syscfg_tbl_8800d80[cnt][0], aicbsp_syscfg_tbl_8800d80[cnt][1]);
+ 		if (ret) {
+-			printk("%x write fail: %d\n", aicbsp_syscfg_tbl_8800d80[cnt][0], ret);
++			printk(KERN_ERR "%x write fail: %d\n", aicbsp_syscfg_tbl_8800d80[cnt][0], ret);
+ 			return ret;
+ 		}
+ 	}
+@@ -148,7 +148,7 @@
+ 	for (cnt = 0; cnt < gpiocfg_num; cnt++) {
+ 		ret = rwnx_send_dbg_mem_write_req(sdiodev, gpio_cfg_tbl_8800d40d80[cnt][0], gpio_cfg_tbl_8800d40d80[cnt][1]);
+ 		if (ret) {
+-			printk("%x write fail: %d\n", gpio_cfg_tbl_8800d40d80[cnt][0], ret);
++			printk(KERN_ERR "%x write fail: %d\n", gpio_cfg_tbl_8800d40d80[cnt][0], ret);
+ 			return ret;
+ 		}
+ 	}
+@@ -177,7 +177,7 @@
+ 	int adap_patch_cnt = 0;
+ 
+ 	if (adap_test) {
+-        printk("%s for adaptivity test \r\n", __func__);
++        printk(KERN_DEBUG "%s for adaptivity test \r\n", __func__);
+ 		adap_patch_cnt = sizeof(adaptivity_patch_tbl_8800d80)/sizeof(u32)/2;
+ 	}
+ 
+@@ -185,7 +185,7 @@
+ 
+ 	ret = rwnx_send_dbg_mem_read_req(sdiodev, rd_patch_addr, &rd_patch_addr_cfm);
+ 	if (ret) {
+-		printk("patch rd fail\n");
++		printk(KERN_ERR "patch rd fail\n");
+ 		return ret;
+ 	}
+ 
+@@ -193,7 +193,7 @@
+ 
+ 	ret = rwnx_send_dbg_mem_read_req(sdiodev, aic_patch_addr, &rd_patch_addr_cfm);
+ 	if (ret) {
+-		printk("patch str rd fail\n");
++		printk(KERN_ERR "patch str rd fail\n");
+ 		return ret;
+ 	}
+ 	aic_patch_str_base = rd_patch_addr_cfm.memdata;
+@@ -201,17 +201,17 @@
+ 	#if (NEW_PATCH_BUFFER_MAP)
+ 	rd_version_addr = RAM_FMAC_FW_ADDR + 0x01C;
+ 	if ((ret = rwnx_send_dbg_mem_read_req(sdiodev, rd_version_addr, &rd_patch_addr_cfm))) {
+-		printk("version val[0x%x] rd fail: %d\n", rd_version_addr, ret);
++		printk(KERN_ERR "version val[0x%x] rd fail: %d\n", rd_version_addr, ret);
+ 		return ret;
+ 	}
+ 	rd_version_val = rd_patch_addr_cfm.memdata;
+-	printk("rd_version_val=%08X\n", rd_version_val);
++	printk(KERN_DEBUG "rd_version_val=%08X\n", rd_version_val);
+ 	sdiodev->fw_version_uint = rd_version_val;
+ 	if (rd_version_val > 0x06090100) {
+ 		patch_buff_addr = rd_patch_addr + 12;
+ 		ret = rwnx_send_dbg_mem_read_req(sdiodev, patch_buff_addr, &rd_patch_addr_cfm);
+ 		if (ret) {
+-			printk("patch buf rd fail\n");
++			printk(KERN_ERR "patch buf rd fail\n");
+ 			return ret;
+ 		}
+ 		patch_buff_base = rd_patch_addr_cfm.memdata;
+@@ -221,37 +221,37 @@
+ 
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(magic_num), AIC_PATCH_MAGIG_NUM);
+ 	if (ret) {
+-		printk("0x%x write fail\n", AIC_PATCH_ADDR(magic_num));
++		printk(KERN_ERR "0x%x write fail\n", AIC_PATCH_ADDR(magic_num));
+ 		return ret;
+ 	}
+ 
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(magic_num_2), AIC_PATCH_MAGIG_NUM_2);
+ 	if (ret) {
+-		printk("0x%x write fail\n", AIC_PATCH_ADDR(magic_num_2));
++		printk(KERN_ERR "0x%x write fail\n", AIC_PATCH_ADDR(magic_num_2));
+ 		return ret;
+ 	}
+ 
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(pair_start), patch_addr);
+ 	if (ret) {
+-		printk("0x%x write fail\n", AIC_PATCH_ADDR(pair_start));
++		printk(KERN_ERR "0x%x write fail\n", AIC_PATCH_ADDR(pair_start));
+ 		return ret;
+ 	}
+ 
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(pair_count), patch_cnt + adap_patch_cnt);
+ 	if (ret) {
+-		printk("0x%x write fail\n", AIC_PATCH_ADDR(pair_count));
++		printk(KERN_ERR "0x%x write fail\n", AIC_PATCH_ADDR(pair_count));
+ 		return ret;
+ 	}
+ 
+ 	for (cnt = 0; cnt < patch_cnt; cnt++) {
+ 		ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*cnt, patch_tbl_8800d80[cnt][0]+config_base);
+ 		if (ret) {
+-			printk("%x write fail\n", start_addr+8*cnt);
++			printk(KERN_ERR "%x write fail\n", start_addr+8*cnt);
+ 			return ret;
+ 		}
+ 		ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*cnt+4, patch_tbl_8800d80[cnt][1]);
+ 		if (ret) {
+-			printk("%x write fail\n", start_addr+8*cnt+4);
++			printk(KERN_ERR "%x write fail\n", start_addr+8*cnt+4);
+ 			return ret;
+ 		}
+ 	}
+@@ -262,12 +262,12 @@
+ 			int tbl_idx = cnt - patch_cnt;
+ 			ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*cnt, adaptivity_patch_tbl_8800d80[tbl_idx][0]+config_base);
+ 			if(ret) {
+-				printk("%x write fail\n", start_addr+8*cnt);
++				printk(KERN_ERR "%x write fail\n", start_addr+8*cnt);
+ 				return ret;
+ 			}
+ 			ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*cnt+4, adaptivity_patch_tbl_8800d80[tbl_idx][1]);
+ 			if(ret) {
+-				printk("%x write fail\n", start_addr+8*cnt+4);
++				printk(KERN_ERR "%x write fail\n", start_addr+8*cnt+4);
+ 				return ret;
+ 			}
+ 		}
+@@ -275,22 +275,22 @@
+ 
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(block_size[0]), 0);
+ 	if (ret) {
+-		printk("block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[0]), ret);
++		printk(KERN_ERR "block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[0]), ret);
+ 		return ret;
+ 	}
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(block_size[1]), 0);
+ 	if (ret) {
+-		printk("block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[1]), ret);
++		printk(KERN_ERR "block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[1]), ret);
+ 		return ret;
+ 	}
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(block_size[2]), 0);
+ 	if (ret) {
+-		printk("block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[2]), ret);
++		printk(KERN_ERR "block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[2]), ret);
+ 		return ret;
+ 	}
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, AIC_PATCH_ADDR(block_size[3]), 0);
+ 	if (ret) {
+-		printk("block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[3]), ret);
++		printk(KERN_ERR "block_size[0x%x] write fail: %d\n", AIC_PATCH_ADDR(block_size[3]), ret);
+ 		return ret;
+ 	}
+ 
+diff -ruN a/aic8800_bsp/aic8800d80n_compat.c b/aic8800_bsp/aic8800d80n_compat.c
+--- a/aic8800_bsp/aic8800d80n_compat.c	2026-10-19 08:52:59
++++ b/aic8800_bsp/aic8800d80n_compat.c	2026-10-19 10:06:20
+@@ -111,7 +111,7 @@
+     // upload
+     if (size > 512) {
+         for (; i < (size - 512); i += 512) {
+-            //printk("wr blk 0: %p -> %x\r\n", dst + i / 4, fw_addr + i);
++            //printk(KERN_DEBUG "wr blk 0: %p -> %x\r\n", dst + i / 4, fw_addr + i);
+             err = rwnx_send_dbg_mem_block_write_req(rwnx_hw, fw_addr + i, 512, dst + i / 4);
+             if (err) {
+                 AICWFDBG(LOGERROR, "bin upload fail: %x, err:%d\r\n", fw_addr + i, err);
+@@ -120,7 +120,7 @@
+         }
+     }
+     if (!err && (i < size)) {
+-        //printk("wr blk 1: %p -> %x\r\n", dst + i / 4, fw_addr + i);
++        //printk(KERN_DEBUG "wr blk 1: %p -> %x\r\n", dst + i / 4, fw_addr + i);
+         err = rwnx_send_dbg_mem_block_write_req(rwnx_hw, fw_addr + i, size - i, dst + i / 4);
+         if (err) {
+             AICWFDBG(LOGERROR, "bin upload fail: %x, err:%d\r\n", fw_addr + i, err);
+@@ -152,7 +152,7 @@
+         return;
+     }
+     chip_id = (u8)(rd_mem_addr_cfm.memdata >> 16);
+-    //printk("%x=%x\n", rd_mem_addr_cfm.memaddr, rd_mem_addr_cfm.memdata);
++    //printk(KERN_DEBUG "%x=%x\n", rd_mem_addr_cfm.memaddr, rd_mem_addr_cfm.memdata);
+     if (((rd_mem_addr_cfm.memdata >> 25) & 0x01UL) == 0x00UL) {
+         chip_mcu_id = 1;
+     }
+@@ -163,7 +163,7 @@
+         return;
+     }
+     chip_sub_id = (u8)(rd_mem_addr_cfm.memdata);
+-    //printk("%x=%x\n", rd_mem_addr_cfm.memaddr, rd_mem_addr_cfm.memdata);
++    //printk(KERN_DEBUG "%x=%x\n", rd_mem_addr_cfm.memaddr, rd_mem_addr_cfm.memdata);
+     AICWFDBG(LOGINFO, "chip_id=%x, chip_sub_id=%x\n", chip_id, chip_sub_id);
+ 
+     syscfg_num = sizeof(syscfg_tbl_masked_8800d80n) / sizeof(u32) / 3;
+diff -ruN a/aic8800_bsp/aic8800dc_compat.c b/aic8800_bsp/aic8800dc_compat.c
+--- a/aic8800_bsp/aic8800dc_compat.c	2026-10-19 08:52:59
++++ b/aic8800_bsp/aic8800dc_compat.c	2026-10-19 10:06:20
+@@ -1974,7 +1974,7 @@
+         return;
+     }
+     chip_id = (u8)(rd_mem_addr_cfm.memdata >> 16);
+-    //printk("%x=%x\n", rd_mem_addr_cfm.memaddr, rd_mem_addr_cfm.memdata);
++    //printk(KERN_DEBUG "%x=%x\n", rd_mem_addr_cfm.memaddr, rd_mem_addr_cfm.memdata);
+     if (((rd_mem_addr_cfm.memdata >> 25) & 0x01UL) == 0x00UL) {
+         chip_mcu_id = 1;
+     }
+@@ -1985,7 +1985,7 @@
+         return;
+     }
+     chip_sub_id = (u8)(rd_mem_addr_cfm.memdata);
+-    //printk("%x=%x\n", rd_mem_addr_cfm.memaddr, rd_mem_addr_cfm.memdata);
++    //printk(KERN_DEBUG "%x=%x\n", rd_mem_addr_cfm.memaddr, rd_mem_addr_cfm.memdata);
+ 	AICWFDBG(LOGINFO, "chip_id=%x, chip_sub_id=%x!!\n", chip_id, chip_sub_id);
+ 
+ 	//Crystal provided by CPU (start)
+@@ -2131,7 +2131,7 @@
+ 			patch_tbl_wifisetting_num = sizeof(patch_tbl_wifisetting_8800dc_u02)/sizeof(u32)/2;
+ 			patch_tbl_wifisetting_8800dc_base = patch_tbl_wifisetting_8800dc_u02;
+         } else {
+-            printk("unsupported id: %d", chip_sub_id);
++            printk(KERN_DEBUG "unsupported id: %d", chip_sub_id);
+             return;
+         }
+ 
+@@ -2258,15 +2258,15 @@
+ 		} else if (chip_sub_id == 1) {
+ 			ret = aicwf_patch_table_load(rwnx_hw, RWNX_MAC_PATCH_TABLE_8800DC_U02);
+ 			if(ret){
+-				printk("patch_tbl upload fail: err:%d\r\n", ret);
++				printk(KERN_ERR "patch_tbl upload fail: err:%d\r\n", ret);
+ 			}
+ 		} else if (chip_sub_id == 2) {
+ 			ret = aicwf_patch_table_load(rwnx_hw, RWNX_MAC_PATCH_TABLE_8800DC_H_U02);
+ 			if(ret){
+-				printk("patch_tbl upload fail: err:%d\r\n", ret);
++				printk(KERN_ERR "patch_tbl upload fail: err:%d\r\n", ret);
+ 			}
+ 		} else {
+-			printk("unsupported id: %d\n", chip_sub_id);
++			printk(KERN_DEBUG "unsupported id: %d\n", chip_sub_id);
+ 		}
+ 
+         #endif
+@@ -2319,7 +2319,7 @@
+     uint32_t fw_addr, boot_type;
+     int valid_flag;
+ 
+-	printk("%s\n", __func__);
++	printk(KERN_DEBUG "%s\n", __func__);
+ 
+     ret = aicwf_misc_ram_valid_check_8800dc(sdiodev, &valid_flag);
+     if (ret) {
+@@ -2494,7 +2494,7 @@
+     }
+ 
+     len = snprintf(path, FW_PATH_MAX_LEN, "%s/%s", AICBSP_FW_PATH, FW_DPDRESULT_NAME_8800DC);
+-    printk("%s\n", path);
++    printk(KERN_DEBUG "%s\n", path);
+ 
+     fp = filp_open(path, O_RDWR | O_CREAT, 0644);
+     if (IS_ERR(fp)) {
+@@ -2531,7 +2531,7 @@
+     uint32_t fw_addr, boot_type;
+     int valid_flag;
+ 
+-    printk("%s\n", __func__);
++    printk(KERN_DEBUG "%s\n", __func__);
+ 
+     ret = aicwf_misc_ram_valid_check_8800dc(sdiodev, &valid_flag);
+     if (ret) {
+diff -ruN a/aic8800_bsp/aic_bsp_driver.c b/aic8800_bsp/aic_bsp_driver.c
+--- a/aic8800_bsp/aic_bsp_driver.c	2026-10-19 09:58:48
++++ b/aic8800_bsp/aic_bsp_driver.c	2026-10-19 10:06:20
+@@ -45,7 +45,7 @@
+ 
+ static void cmd_complete(struct rwnx_cmd_mgr *cmd_mgr, struct rwnx_cmd *cmd)
+ {
+-	//printk("cmdcmp\n");
++	//printk(KERN_DEBUG "cmdcmp\n");
+ 	lockdep_assert_held(&cmd_mgr->lock);
+ 
+ 	list_del(&cmd->list);
+@@ -107,13 +107,13 @@
+ 	spin_unlock_bh(&cmd_mgr->lock);
+ 
+ 	if (!defer_push) {
+-		//printk("queue:id=%x, param_len=%u\n", cmd->a2e_msg->id, cmd->a2e_msg->param_len);
++		//printk(KERN_DEBUG "queue:id=%x, param_len=%u\n", cmd->a2e_msg->id, cmd->a2e_msg->param_len);
+ 		rwnx_set_cmd_tx((void *)(cmd_mgr->sdiodev), cmd->a2e_msg, sizeof(struct lmac_msg) + cmd->a2e_msg->param_len);
+ 		//rwnx_ipc_msg_push(rwnx_hw, cmd, RWNX_CMD_A2EMSG_LEN(cmd->a2e_msg));
+ 		kfree(cmd->a2e_msg);
+ 	} else {
+ 		//WAKE_CMD_WORK(cmd_mgr);
+-		printk("ERR: never defer push!!!!");
++		printk(KERN_ERR "ERR: never defer push!!!!");
+ 		return 0;
+ 	}
+ 
+@@ -124,7 +124,7 @@
+ 		{
+ 			kfree(cmd);
+ 			cmd=NULL;
+-			//printk("%s cmd free!\n",__func__);
++			//printk(KERN_DEBUG "%s cmd free!\n",__func__);
+ 		}
+ 		else if (0 == ret)
+ 		{
+@@ -141,7 +141,7 @@
+ 		}
+ 		else
+ 		{
+-			printk("%s wait_for_completion_killable_timeout is interrupted by -ERESTARTSYS!\n",__func__);
++			printk(KERN_ERR "%s wait_for_completion_killable_timeout is interrupted by -ERESTARTSYS!\n",__func__);
+ 		}
+ 	} else {
+ 		cmd->result = 0;
+@@ -171,7 +171,7 @@
+ 	struct rwnx_cmd *cmd;
+ 	bool found = false;
+ 
+-	//printk("cmd->id=%x\n", msg->id);
++	//printk(KERN_DEBUG "cmd->id=%x\n", msg->id);
+ 	spin_lock(&cmd_mgr->lock);
+ 	list_for_each_entry(cmd, &cmd_mgr->cmds, list) {
+ 		if (cmd->reqid == msg->id &&
+@@ -345,7 +345,7 @@
+ 	msg = container_of((void *)msg_params, struct lmac_msg, param);
+ 	if (sdiodev->bus_if->state == BUS_DOWN_ST) {
+ 		rwnx_msg_free(msg, msg_params);
+-		printk("bus is down\n");
++		printk(KERN_DEBUG "bus is down\n");
+ 		return 0;
+ 	}
+ 
+@@ -461,7 +461,7 @@
+ 	start_app_req = rwnx_msg_zalloc(DBG_START_APP_REQ, TASK_DBG, DRV_TASK_ID,
+ 									sizeof(struct dbg_start_app_req));
+ 	if (!start_app_req) {
+-		printk("start app nomen\n");
++		printk(KERN_DEBUG "start app nomen\n");
+ 		return -ENOMEM;
+ 	}
+ 
+@@ -505,13 +505,13 @@
+ 	int size = 0;
+ 	int ret = 0;
+ 
+-	printk("%s: request firmware = %s \n", __func__ ,name);
++	printk(KERN_DEBUG "%s: request firmware = %s \n", __func__ ,name);
+ 
+ 
+ 	ret = request_firmware(&fw, name, NULL);
+ 
+ 	if (ret < 0) {
+-		printk("Load %s fail\n", name);
++		printk(KERN_ERR "Load %s fail\n", name);
+ 		release_firmware(fw);
+ 		return -1;
+ 	}
+@@ -520,7 +520,7 @@
+ 	dst = (u32 *)fw->data;
+ 
+ 	if (size <= 0) {
+-		printk("wrong size of firmware file\n");
++		printk(KERN_DEBUG "wrong size of firmware file\n");
+ 		release_firmware(fw);
+ 		return -1;
+ 	}
+@@ -535,7 +535,7 @@
+ 	MD5Init(&md5);
+ 	MD5Update(&md5, (unsigned char *)buffer, size);
+ 	MD5Final(&md5, decrypt);
+-	printk(MD5PINRT, MD5(decrypt));
++	printk(KERN_DEBUG MD5PINRT, MD5(decrypt));
+ 
+ 	release_firmware(fw);
+ 
+@@ -552,11 +552,11 @@
+ 
+ 	#ifdef CONFIG_FIRMWARE_ARRAY
+ 		size = aicwf_get_firmware_array((char*)name, fw_buf);
+-		printk("%s size:%d \r\n", __func__, size);
++		printk(KERN_DEBUG "%s size:%d \r\n", __func__, size);
+ 		MD5Init(&md5);
+ 		MD5Update(&md5, (unsigned char *)*fw_buf, size);
+ 		MD5Final(&md5, decrypt);
+-		printk(MD5PINRT, MD5(decrypt));
++		printk(KERN_DEBUG MD5PINRT, MD5(decrypt));
+ 
+ 		return size;
+ 	#endif
+@@ -574,18 +574,18 @@
+ 	    len = snprintf(path, AICBSP_FW_PATH_MAX, "%s/%s", AICBSP_FW_PATH, name);
+     }
+ 	if (len >= AICBSP_FW_PATH_MAX) {
+-		printk("%s: %s file's path too long\n", __func__, name);
++		printk(KERN_DEBUG "%s: %s file's path too long\n", __func__, name);
+ 		*fw_buf = NULL;
+ 		__putname(path);
+ 		return -1;
+ 	}
+ 
+-	printk("%s :firmware path = %s  \n", __func__, path);
++	printk(KERN_DEBUG "%s :firmware path = %s  \n", __func__, path);
+ 
+ 	/* open the firmware file */
+ 	fp = filp_open(path, O_RDONLY, 0);
+ 	if (IS_ERR_OR_NULL(fp)) {
+-		printk("%s: %s file failed to open\n", __func__, name);
++		printk(KERN_ERR "%s: %s file failed to open\n", __func__, name);
+ 		*fw_buf = NULL;
+ 		__putname(path);
+ 		fp = NULL;
+@@ -594,7 +594,7 @@
+ 
+ 	size = i_size_read(file_inode(fp));
+ 	if (size <= 0) {
+-		printk("%s: %s file size invalid %d\n", __func__, name, size);
++		printk(KERN_ERR "%s: %s file size invalid %d\n", __func__, name, size);
+ 		*fw_buf = NULL;
+ 		__putname(path);
+ 		filp_close(fp, NULL);
+@@ -622,7 +622,7 @@
+ #endif
+ 
+ 	if (size != rdlen) {
+-		printk("%s: %s file rdlen invalid %ld\n", __func__, name, (long int)rdlen);
++		printk(KERN_ERR "%s: %s file rdlen invalid %ld\n", __func__, name, (long int)rdlen);
+ 		*fw_buf = NULL;
+ 		__putname(path);
+ 		filp_close(fp, NULL);
+@@ -668,7 +668,7 @@
+ 	MD5Update(&md5, (unsigned char *)buffer, size);
+ 	MD5Final(&md5, decrypt);
+ 
+-	printk(MD5PINRT, MD5(decrypt));
++	printk(KERN_DEBUG MD5PINRT, MD5(decrypt));
+ 
+ 	return size;
+ #endif
+@@ -693,28 +693,28 @@
+ 
+ 	ret = rwnx_send_dbg_mem_read_req(sdiodev, mem_addr, &rd_mem_addr_cfm);
+ 	if (ret) {
+-		printk("m2d %x rd fail: %d\n", mem_addr, ret);
++		printk(KERN_ERR "m2d %x rd fail: %d\n", mem_addr, ret);
+ 		return ret;
+ 	}
+ 	bond_id = (u8)(rd_mem_addr_cfm.memdata >> 24);
+-	printk("%x=%x\n", rd_mem_addr_cfm.memaddr, rd_mem_addr_cfm.memdata);
++	printk(KERN_DEBUG "%x=%x\n", rd_mem_addr_cfm.memaddr, rd_mem_addr_cfm.memdata);
+ 	if (bond_id & (1<<1)) {
+ 		//flash is invalid
+-		printk("m2d flash is invalid\n");
++		printk(KERN_ERR "m2d flash is invalid\n");
+ 		return -1;
+ 	}
+ 
+ 	/* load aic firmware */
+ 	size = rwnx_load_firmware(&dst, filename, dev);
+ 	if(size<=0){
+-			printk("wrong size of m2d file\n");
++			printk(KERN_DEBUG "wrong size of m2d file\n");
+ 			vfree(dst);
+ 			dst = NULL;
+ 			return -1;
+ 	}
+ 
+ 	/* Copy the file on the Embedded side */
+-	printk("### Upload m2d %s flash, size=%d\n", filename, size);
++	printk(KERN_DEBUG "### Upload m2d %s flash, size=%d\n", filename, size);
+ 
+ 	/*send info first*/
+ 	err = rwnx_send_dbg_mem_block_write_req(sdiodev, AIC_M2D_OTA_INFO_ADDR, 4, (u32 *)&size);
+@@ -724,7 +724,7 @@
+ 		for (i = 0; i < (size - 1024); i += 1024) {//each time write 1KB
+ 			err = rwnx_send_dbg_mem_block_write_req(sdiodev, AIC_M2D_OTA_DATA_ADDR, 1024, dst + i / 4);
+ 				if (err) {
+-				printk("m2d upload fail: %x, err:%d\r\n", AIC_M2D_OTA_DATA_ADDR, err);
++				printk(KERN_ERR "m2d upload fail: %x, err:%d\r\n", AIC_M2D_OTA_DATA_ADDR, err);
+ 				break;
+ 			}
+ 		}
+@@ -733,7 +733,7 @@
+ 	if (!err && (i < size)) {// <1KB data
+ 		err = rwnx_send_dbg_mem_block_write_req(sdiodev, AIC_M2D_OTA_DATA_ADDR, size - i, dst + i / 4);
+ 		if (err) {
+-			printk("m2d upload fail: %x, err:%d\r\n", AIC_M2D_OTA_DATA_ADDR, err);
++			printk(KERN_ERR "m2d upload fail: %x, err:%d\r\n", AIC_M2D_OTA_DATA_ADDR, err);
+ 		}
+ 	}
+ 
+@@ -744,7 +744,7 @@
+ 	testmode = FW_NORMAL_MODE;
+ 	aicbsp_info.cpmode = testmode;
+ 
+-	printk("m2d flash update complete\n\n");
++	printk(KERN_DEBUG "m2d flash update complete\n\n");
+ 
+ 	return err;
+ }
+@@ -776,19 +776,19 @@
+ 
+ 	ret = rwnx_send_dbg_mem_read_req(sdiodev, mem_addr, &rd_mem_addr_cfm);
+ 	if (ret) {
+-		printk("m2d %x rd fail: %d\n", mem_addr, ret);
++		printk(KERN_ERR "m2d %x rd fail: %d\n", mem_addr, ret);
+ 		return ret;
+ 	}
+ 	bond_id = (u8)(rd_mem_addr_cfm.memdata >> 24);
+-	printk("%x=%x\n", rd_mem_addr_cfm.memaddr, rd_mem_addr_cfm.memdata);
++	printk(KERN_DEBUG "%x=%x\n", rd_mem_addr_cfm.memaddr, rd_mem_addr_cfm.memdata);
+ 	if (bond_id & (1<<1)) {
+ 		//flash is invalid
+-		printk("m2d flash is invalid\n");
++		printk(KERN_ERR "m2d flash is invalid\n");
+ 		return -1;
+ 	}
+ 	ret = rwnx_send_dbg_mem_read_req(sdiodev, mem_addr_code_start, &rd_mem_addr_cfm);
+ 	if (ret){
+-		printk("mem_addr_code_start %x rd fail: %d\n", mem_addr_code_start, ret);
++		printk(KERN_ERR "mem_addr_code_start %x rd fail: %d\n", mem_addr_code_start, ret);
+ 		return ret;
+ 	}
+ 	code_start_addr = rd_mem_addr_cfm.memdata;
+@@ -796,32 +796,32 @@
+ 	#if !defined(CONFIG_M2D_OTA_LZMA_SUPPORT)
+ 	ret = rwnx_send_dbg_mem_read_req(sdiodev, mem_addr_sdk_ver, &rd_mem_addr_cfm);
+ 	if (ret){
+-		printk("mem_addr_sdk_ver %x rd fail: %d\n", mem_addr_code_start, ret);
++		printk(KERN_ERR "mem_addr_sdk_ver %x rd fail: %d\n", mem_addr_code_start, ret);
+ 		return ret;
+ 	}
+ 	sdk_ver_addr = rd_mem_addr_cfm.memdata;
+ 	#else
+ 	sdk_ver_addr = mem_addr_sdk_ver;
+ 	#endif
+-	printk("code_start_addr: 0x%x,	sdk_ver_addr: 0x%x\n", code_start_addr,sdk_ver_addr);
++	printk(KERN_DEBUG "code_start_addr: 0x%x,	sdk_ver_addr: 0x%x\n", code_start_addr,sdk_ver_addr);
+ 
+ 	/* load aic firmware */
+ 	size = rwnx_load_firmware(&dst, filename, dev);
+ 	if(size<=0){
+-			printk("wrong size of m2d file\n");
++			printk(KERN_DEBUG "wrong size of m2d file\n");
+ 			vfree(dst);
+ 			dst = NULL;
+ 			return -1;
+ 	}
+ 	if(code_start_addr == 0xffffffff && sdk_ver_addr == 0xffffffff) {
+-		printk("########m2d flash old version , must be upgrade\n");
++		printk(KERN_DEBUG "########m2d flash old version , must be upgrade\n");
+ 		drv_code_start_addr = dst[driver_code_start_idx];
+ 		drv_sdk_ver_addr = dst[driver_sdk_ver_idx];
+ 
+-		printk("drv_code_start_addr: 0x%x,	drv_sdk_ver_addr: 0x%x\n", drv_code_start_addr,drv_sdk_ver_addr);
++		printk(KERN_DEBUG "drv_code_start_addr: 0x%x,	drv_sdk_ver_addr: 0x%x\n", drv_code_start_addr,drv_sdk_ver_addr);
+ 
+ 		if(drv_sdk_ver_addr == 0xffffffff){
+-			printk("########driver m2d_ota.bin is old ,not need upgrade\n");
++			printk(KERN_DEBUG "########driver m2d_ota.bin is old ,not need upgrade\n");
+ 			return -1;
+ 		}
+ 
+@@ -829,22 +829,22 @@
+ 		for(i=0;i<16;i++){
+ 			ret = rwnx_send_dbg_mem_read_req(sdiodev, (sdk_ver_addr+i*4), &rd_mem_addr_cfm);
+ 			if (ret){
+-				printk("mem_addr_sdk_ver %x rd fail: %d\n", mem_addr_code_start, ret);
++				printk(KERN_ERR "mem_addr_sdk_ver %x rd fail: %d\n", mem_addr_code_start, ret);
+ 				return ret;
+ 			}
+ 			flash_ver[i] = rd_mem_addr_cfm.memdata;
+ 		}
+ 		memcpy((u8 *)flash_sdk_ver,(u8 *)flash_ver,64);
+ 		memcpy((u8 *)saved_sdk_ver,(u8 *)flash_sdk_ver,64);
+-		printk("flash SDK Version: %s\r\n\r\n", flash_sdk_ver);
++		printk(KERN_DEBUG "flash SDK Version: %s\r\n\r\n", flash_sdk_ver);
+ 
+ 		drv_code_start_addr = dst[driver_code_start_idx];
+ 		drv_sdk_ver_addr = dst[driver_sdk_ver_idx];
+ 
+-		printk("drv_code_start_addr: 0x%x,	drv_sdk_ver_addr: 0x%x\n", drv_code_start_addr,drv_sdk_ver_addr);
++		printk(KERN_DEBUG "drv_code_start_addr: 0x%x,	drv_sdk_ver_addr: 0x%x\n", drv_code_start_addr,drv_sdk_ver_addr);
+ 
+ 		if(drv_sdk_ver_addr == 0xffffffff){
+-			printk("########driver m2d_ota.bin is old ,not need upgrade\n");
++			printk(KERN_DEBUG "########driver m2d_ota.bin is old ,not need upgrade\n");
+ 			return -1;
+ 		}
+ 
+@@ -853,26 +853,26 @@
+ 		#else
+ 		driver_sdk_ver_addr_idx = driver_sdk_ver_idx;
+ 		#endif
+-		printk("driver_sdk_ver_addr_idx %d\n",driver_sdk_ver_addr_idx);
++		printk(KERN_DEBUG "driver_sdk_ver_addr_idx %d\n",driver_sdk_ver_addr_idx);
+ 
+ 		if (driver_sdk_ver_addr_idx){
+ 			for(j = 0; j < 16; j++){
+ 				ota_ver[j] = dst[driver_sdk_ver_addr_idx+j];
+ 			}
+ 			memcpy((u8 *)m2d_sdk_ver,(u8 *)ota_ver,64);
+-			printk("m2d_ota SDK Version: %s\r\n\r\n", m2d_sdk_ver);
++			printk(KERN_DEBUG "m2d_ota SDK Version: %s\r\n\r\n", m2d_sdk_ver);
+ 		} else {
+ 			return -1;
+ 		}
+ 
+ 		if(!strcmp(m2d_sdk_ver,flash_sdk_ver)){
+-			printk("######## m2d %s flash is not need upgrade\r\n", filename);
++			printk(KERN_DEBUG "######## m2d %s flash is not need upgrade\r\n", filename);
+ 			return -1;
+ 		}
+ 	}
+ 
+ 	/* Copy the file on the Embedded side */
+-	printk("### Upload m2d %s flash, size=%d\n", filename, size);
++	printk(KERN_DEBUG "### Upload m2d %s flash, size=%d\n", filename, size);
+ 
+ 	/*send info first*/
+ 	err = rwnx_send_dbg_mem_block_write_req(sdiodev, AIC_M2D_OTA_INFO_ADDR, 4, (u32 *)&size);
+@@ -882,7 +882,7 @@
+ 		for (i = 0; i < (size - 1024); i += 1024) {//each time write 1KB
+ 			err = rwnx_send_dbg_mem_block_write_req(sdiodev, AIC_M2D_OTA_DATA_ADDR, 1024, dst + i / 4);
+ 				if (err) {
+-				printk("m2d upload fail: %x, err:%d\r\n", AIC_M2D_OTA_DATA_ADDR, err);
++				printk(KERN_ERR "m2d upload fail: %x, err:%d\r\n", AIC_M2D_OTA_DATA_ADDR, err);
+ 				break;
+ 			}
+ 		}
+@@ -891,7 +891,7 @@
+ 	if (!err && (i < size)) {// <1KB data
+ 		err = rwnx_send_dbg_mem_block_write_req(sdiodev, AIC_M2D_OTA_DATA_ADDR, size - i, dst + i / 4);
+ 		if (err) {
+-			printk("m2d upload fail: %x, err:%d\r\n", AIC_M2D_OTA_DATA_ADDR, err);
++			printk(KERN_ERR "m2d upload fail: %x, err:%d\r\n", AIC_M2D_OTA_DATA_ADDR, err);
+ 		}
+ 	}
+ 
+@@ -901,7 +901,7 @@
+ 	}
+ 	testmode = FW_NORMAL_MODE;
+ 
+-	printk("m2d flash update complete\n\n");
++	printk(KERN_DEBUG "m2d flash update complete\n\n");
+ 
+ 	return err;
+ }
+@@ -918,20 +918,20 @@
+ 	u32 fmacfw_patch_tbl_8800dc_u02_describe_base;//read from patch_tbl
+ 
+     /* Copy the file on the Embedded side */
+-    printk("### Upload %s \n", filename);
++    printk(KERN_DEBUG "### Upload %s \n", filename);
+ 
+     size = rwnx_load_firmware(&dst, filename,dev);
+     if (!dst) {
+-       printk("No such file or directory\n");
++       printk(KERN_DEBUG "No such file or directory\n");
+        return -1;
+     }
+     if (size <= 0) {
+-            printk("wrong size of firmware file\n");
++            printk(KERN_DEBUG "wrong size of firmware file\n");
+             dst = NULL;
+             err = -1;
+     }
+ 
+-	printk("tbl size = %d \n",size);
++	printk(KERN_DEBUG "tbl size = %d \n",size);
+ 
+ 	fmacfw_patch_tbl_8800dc_u02_describe_base = dst[0];
+ 	AICWFDBG(LOGINFO, "FMACFW_PATCH_TBL_8800DC_U02_DESCRIBE_BASE = %x \n",fmacfw_patch_tbl_8800dc_u02_describe_base);
+@@ -939,23 +939,23 @@
+ 	if (!err && (i < size)) {
+ 		err=rwnx_send_dbg_mem_block_write_req(rwnx_hw, fmacfw_patch_tbl_8800dc_u02_describe_base, fmacfw_patch_tbl_8800dc_u02_describe_size + 4, dst);
+ 		if(err){
+-			printk("write describe information fail \n");
++			printk(KERN_ERR "write describe information fail \n");
+ 		}
+ 
+ 		describle=kzalloc(fmacfw_patch_tbl_8800dc_u02_describe_size,GFP_KERNEL);
+ 		memcpy(describle,&dst[1],fmacfw_patch_tbl_8800dc_u02_describe_size);
+-		printk("%s",describle);
++		printk(KERN_DEBUG "%s",describle);
+ 		kfree(describle);
+ 		describle=NULL;
+ 	}
+ 
+     if (!err && (i < size)) {
+         for (i =(128/4); i < (size/4); i +=2) {
+-            printk("patch_tbl:  %x  %x\n", dst[i], dst[i+1]);
++            printk(KERN_DEBUG "patch_tbl:  %x  %x\n", dst[i], dst[i+1]);
+             err = rwnx_send_dbg_mem_write_req(rwnx_hw, dst[i], dst[i+1]);
+         }
+         if (err) {
+-            printk("bin upload fail: %x, err:%d\r\n", dst[i], err);
++            printk(KERN_ERR "bin upload fail: %x, err:%d\r\n", dst[i], err);
+         }
+     }
+ 
+@@ -977,16 +977,16 @@
+     int ret = 0;
+     #if !defined(CONFIG_FPGA_VERIFICATION)
+     if (chip_sub_id == 0) {
+-        printk("u01 is loaing ###############\n");
++        printk(KERN_DEBUG "u01 is loaing ###############\n");
+         ret = rwnx_plat_bin_fw_upload_android(sdiodev, ROM_FMAC_PATCH_ADDR, RWNX_MAC_PATCH_NAME2_8800DC);
+     } else if (chip_sub_id == 1) {
+-        printk("u02 is loaing ###############\n");
++        printk(KERN_DEBUG "u02 is loaing ###############\n");
+         ret = rwnx_plat_bin_fw_upload_android(sdiodev, ROM_FMAC_PATCH_ADDR, RWNX_MAC_PATCH_NAME2_8800DC_U02);
+     } else if (chip_sub_id == 2) {
+-        printk("h_u02 is loaing ###############\n");
++        printk(KERN_DEBUG "h_u02 is loaing ###############\n");
+         ret = rwnx_plat_bin_fw_upload_android(sdiodev, ROM_FMAC_PATCH_ADDR, RWNX_MAC_PATCH_NAME2_8800DC_H_U02);
+     } else {
+-        printk("unsupported id: %d\n", chip_sub_id);
++        printk(KERN_DEBUG "unsupported id: %d\n", chip_sub_id);
+     }
+     #endif
+     return ret;
+@@ -1289,12 +1289,12 @@
+ 	u32 *dst = NULL;
+ 	int err = 0;
+ 
+-	printk("%s\n",__func__);
++	printk(KERN_DEBUG "%s\n",__func__);
+ 
+ 	/* load aic firmware */
+ 	size = rwnx_load_firmware(&dst, filename, dev);
+ 	if (size <= 0) {
+-		printk("wrong size of firmware file\n");
++		printk(KERN_DEBUG "wrong size of firmware file\n");
+ #ifndef CONFIG_FIRMWARE_ARRAY
+ 		vfree(dst);
+ #endif
+@@ -1307,7 +1307,7 @@
+ 		for (i = 0; i < (size - 1024); i += 1024) {//each time write 1KB
+ 			err = rwnx_send_dbg_mem_block_write_req(sdiodev, fw_addr + i, 1024, dst + i / 4);
+ 			if (err) {
+-				printk("bin upload fail: %x, err:%d\r\n", fw_addr + i, err);
++				printk(KERN_ERR "bin upload fail: %x, err:%d\r\n", fw_addr + i, err);
+ 				break;
+ 			}
+ 		}
+@@ -1316,7 +1316,7 @@
+ 	if (!err && (i < size)) {// <1KB data
+ 		err = rwnx_send_dbg_mem_block_write_req(sdiodev, fw_addr + i, size - i, dst + i / 4);
+ 		if (err) {
+-			printk("bin upload fail: %x, err:%d\r\n", fw_addr + i, err);
++			printk(KERN_ERR "bin upload fail: %x, err:%d\r\n", fw_addr + i, err);
+ 		}
+ 	}
+ 
+@@ -1353,13 +1353,13 @@
+ 	/* load aic firmware */
+ 	size = rwnx_load_firmware((u32 **)&rawdata, filename, NULL);
+ 	if (size <= 0) {
+-		printk("wrong size of firmware file\n");
++		printk(KERN_DEBUG "wrong size of firmware file\n");
+ 		goto err;
+ 	}
+ 
+ 	p = rawdata;
+ 	if (memcmp(p, AICBT_PT_TAG, sizeof(AICBT_PT_TAG) < 16 ? sizeof(AICBT_PT_TAG) : 16)) {
+-		printk("TAG err\n");
++		printk(KERN_ERR "TAG err\n");
+ 		goto err;
+ 	}
+ 	p += 16;
+@@ -1550,20 +1550,20 @@
+         }
+         aicbt_patch_info_unpack(&patch_info, head);
+         if(patch_info.info_len == 0) {
+-            printk("%s, aicbt_patch_info_unpack fail\n", __func__);
++            printk(KERN_ERR "%s, aicbt_patch_info_unpack fail\n", __func__);
+             return -1;
+         }
+ 	} else if(sdiodev->chipid == PRODUCT_ID_AIC8800D80X2){
+         aicbt_patch_info_unpack(&patch_info, head);
+         if(patch_info.info_len == 0) {
+-            printk("%s, aicbt_patch_info_unpack fail\n", __func__);
++            printk(KERN_ERR "%s, aicbt_patch_info_unpack fail\n", __func__);
+             return -1;
+         }
+ 	} else if(sdiodev->chipid == PRODUCT_ID_AIC8800D80N ||
+ 		sdiodev->chipid == PRODUCT_ID_AIC8800D80WN){
+ 		aicbt_patch_info_unpack(&patch_info, head);
+ 		if(patch_info.info_len == 0) {
+-			printk("%s, aicbt_patch_info_unpack fail\n", __func__);
++			printk(KERN_ERR "%s, aicbt_patch_info_unpack fail\n", __func__);
+ 			return -1;
+ 		}
+ 
+@@ -1663,15 +1663,15 @@
+     		*(data + 15) = (aicbsp_info.cpmode == AICBSP_CPMODE_WORK?aicbt_info[sdiodev->chipid].lpm_enable:0);
+     		*(data + 17) = aicbt_info[sdiodev->chipid].txpwr_lvl;
+ 
+-            printk("%s bt btmode[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].btmode);
+-    		printk("%s bt uart_baud[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].uart_baud);
+-    		printk("%s bt uart_flowctrl[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].uart_flowctrl);
+-    		printk("%s bt lpm_enable[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].lpm_enable);
+-    		printk("%s bt tx_pwr[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].txpwr_lvl);
++            printk(KERN_DEBUG "%s bt btmode[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].btmode);
++    		printk(KERN_DEBUG "%s bt uart_baud[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].uart_baud);
++    		printk(KERN_DEBUG "%s bt uart_flowctrl[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].uart_flowctrl);
++    		printk(KERN_DEBUG "%s bt lpm_enable[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].lpm_enable);
++    		printk(KERN_DEBUG "%s bt tx_pwr[%d]:%d \r\n", __func__, sdiodev->chipid, aicbt_info[sdiodev->chipid].txpwr_lvl);
+     	}
+ 
+     	if (AICBT_PT_VER == p->type) {
+-    		printk("aicbsp: bt patch version: %s\n", (char *)p->data);
++    		printk(KERN_DEBUG "aicbsp: bt patch version: %s\n", (char *)p->data);
+     		continue;
+     	}
+ 
+@@ -1698,18 +1698,18 @@
+     int ret = 0;
+     struct aicbt_patch_table *head = aicbt_patch_table_alloc(aicbsp_firmware_list[aicbsp_info.cpmode].bt_table);
+ 	if (head == NULL){
+-        printk("aicbt_patch_table_alloc fail\n");
++        printk(KERN_ERR "aicbt_patch_table_alloc fail\n");
+         return -1;
+     }
+ 
+     if (aicbt_patch_trap_data_load(sdiodev, head)) {
+-		printk("aicbt_patch_trap_data_load fail\n");
++		printk(KERN_ERR "aicbt_patch_trap_data_load fail\n");
+         ret = -1;
+ 		goto err;
+ 	}
+ 
+ 	if (aicbt_patch_table_load(sdiodev, head)) {
+-		 printk("aicbt_patch_table_load fail\n");
++		 printk(KERN_ERR "aicbt_patch_table_load fail\n");
+         ret = -1;
+ 		goto err;
+ 	}
+@@ -1806,7 +1806,7 @@
+ 		ret = rwnx_send_dbg_mem_mask_write_req(sdiodev,
+ 			syscfg_tbl_masked[cnt][0], syscfg_tbl_masked[cnt][1], syscfg_tbl_masked[cnt][2]);
+ 		if (ret) {
+-			printk("%x mask write fail: %d\n", syscfg_tbl_masked[cnt][0], ret);
++			printk(KERN_ERR "%x mask write fail: %d\n", syscfg_tbl_masked[cnt][0], ret);
+ 			return ret;
+ 		}
+ 	}
+@@ -1814,7 +1814,7 @@
+ 	ret = rwnx_send_dbg_mem_mask_write_req(sdiodev,
+ 				rf_tbl_masked[0][0], rf_tbl_masked[0][1], rf_tbl_masked[0][2]);
+ 	if (ret) {
+-		printk("rf config %x write fail: %d\n", rf_tbl_masked[0][0], ret);
++		printk(KERN_ERR "rf config %x write fail: %d\n", rf_tbl_masked[0][0], ret);
+ 		return ret;
+ 	}
+ 
+@@ -1843,7 +1843,7 @@
+ 
+ 	ret = rwnx_send_dbg_mem_read_req(sdiodev, rd_patch_addr, &rd_patch_addr_cfm);
+ 	if (ret) {
+-		printk("patch rd fail\n");
++		printk(KERN_ERR "patch rd fail\n");
+ 		return ret;
+ 	}
+ 
+@@ -1851,32 +1851,32 @@
+ 
+ 	ret = rwnx_send_dbg_mem_write_req(sdiodev, patch_addr_reg, patch_addr);
+ 	if (ret) {
+-		printk("0x%x write fail\n", patch_addr_reg);
++		printk(KERN_ERR "0x%x write fail\n", patch_addr_reg);
+ 		return ret;
+ 	}
+ 
+ 	if(adap_test){
+-		printk("%s for adaptivity test \r\n", __func__);
++		printk(KERN_DEBUG "%s for adaptivity test \r\n", __func__);
+ 		adap_patch_num = sizeof(adaptivity_patch_tbl)/4;
+ 		ret = rwnx_send_dbg_mem_write_req(sdiodev, patch_num_reg, patch_num + adap_patch_num);
+ 	}else{
+ 		ret = rwnx_send_dbg_mem_write_req(sdiodev, patch_num_reg, patch_num);
+ 	}
+ 	if (ret) {
+-		printk("0x%x write fail\n", patch_num_reg);
++		printk(KERN_ERR "0x%x write fail\n", patch_num_reg);
+ 		return ret;
+ 	}
+ 
+ 	for (cnt = 0; cnt < patch_num/2; cnt += 1) {
+ 		ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*cnt, patch_tbl[cnt][0]+config_base);
+ 		if (ret) {
+-			printk("%x write fail\n", start_addr+8*cnt);
++			printk(KERN_ERR "%x write fail\n", start_addr+8*cnt);
+ 			return ret;
+ 		}
+ 
+ 		ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*cnt+4, patch_tbl[cnt][1]);
+ 		if (ret) {
+-			printk("%x write fail\n", start_addr+8*cnt+4);
++			printk(KERN_ERR "%x write fail\n", start_addr+8*cnt+4);
+ 			return ret;
+ 		}
+ 	}
+@@ -1887,11 +1887,11 @@
+ 		for(cnt = 0; cnt < adap_patch_num/2; cnt+=1)
+ 		{
+ 			if((ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*(cnt+tmp_cnt), adaptivity_patch_tbl[cnt][0]+config_base))) {
+-				printk("%x write fail\n", start_addr+8*cnt);
++				printk(KERN_ERR "%x write fail\n", start_addr+8*cnt);
+ 			}
+ 
+ 			if((ret = rwnx_send_dbg_mem_write_req(sdiodev, start_addr+8*(cnt+tmp_cnt)+4, adaptivity_patch_tbl[cnt][1]))) {
+-				printk("%x write fail\n", start_addr+8*cnt+4);
++				printk(KERN_ERR "%x write fail\n", start_addr+8*cnt+4);
+ 			}
+ 		}
+ 	}
+@@ -1913,52 +1913,52 @@
+ 		}
+ 		#endif
+ 		if (rwnx_plat_bin_fw_upload_android(sdiodev, RAM_FMAC_FW_ADDR, aicbsp_firmware_list[aicbsp_info.cpmode].wl_fw)) {
+-			printk("download wifi fw fail\n");
++			printk(KERN_ERR "download wifi fw fail\n");
+ 			return -1;
+ 		}
+ 		if (testmode == FW_NORMAL_MODE) {
+ 			if (rwnx_plat_bin_fw_upload_android(sdiodev, RAM_FMAC_FW_PATCH_ADDR, RAM_FMAC_FW_PATCH_NAME)) {
+-				printk("download wifi fw patch fail\n");
++				printk(KERN_ERR "download wifi fw patch fail\n");
+ 				return -1;
+ 			}
+ 		}
+ 
+ 		if (aicwifi_patch_config(sdiodev)) {
+-			printk("aicwifi_patch_config fail\n");
++			printk(KERN_ERR "aicwifi_patch_config fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_sys_config(sdiodev)) {
+-			printk("aicwifi_sys_config fail\n");
++			printk(KERN_ERR "aicwifi_sys_config fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_start_from_bootrom(sdiodev)) {
+-			printk("wifi start fail\n");
++			printk(KERN_ERR "wifi start fail\n");
+ 			return -1;
+ 		}
+     }else if (sdiodev->chipid == PRODUCT_ID_AIC8800DC || sdiodev->chipid == PRODUCT_ID_AIC8800DW){
+-		printk("############ aicwifi_init begin \n");
++		printk(KERN_DEBUG "############ aicwifi_init begin \n");
+ 
+ 		system_config_8800dc(sdiodev);
+-		printk("############ system_config_8800dc done\n");
++		printk(KERN_DEBUG "############ system_config_8800dc done\n");
+ 
+ 		ret = rwnx_plat_patch_load(sdiodev);
+ 		if (ret) {
+-			printk("patch load return %d\n", ret);
++			printk(KERN_DEBUG "patch load return %d\n", ret);
+ 			return ret;
+ 		}
+-		printk("############ rwnx_plat_patch_load done\n");
++		printk(KERN_DEBUG "############ rwnx_plat_patch_load done\n");
+ 
+ 		//rwnx_plat_userconfig_load(sdiodev);
+ 
+ 		aicwf_patch_config_8800dc(sdiodev);
+-		printk("############ aicwf_patch_config_8800dc done\n");
++		printk(KERN_DEBUG "############ aicwf_patch_config_8800dc done\n");
+ 
+ 		start_from_bootrom_8800DC(sdiodev);
+ 	}else if(sdiodev->chipid == PRODUCT_ID_AIC8800D80N ||
+ 		sdiodev->chipid == PRODUCT_ID_AIC8800D80WN){
+-		printk("############ aicwifi_init begin \n");
++		printk(KERN_DEBUG "############ aicwifi_init begin \n");
+ 		system_config_8800d80n(sdiodev);
+ 		if (testmode == FW_NORMAL_MODE) {
+ 			ret = aicwf_plat_patch_load_8800d80n(sdiodev);
+@@ -1988,7 +1988,7 @@
+ 		if (testmode == 0) {
+ 			ret = start_from_bootrom_8800DC(sdiodev);
+ 			if (ret) {
+-				printk("8800d80n wifi start fail\n");
++				printk(KERN_ERR "8800d80n wifi start fail\n");
+ 				return -1;
+ 			}
+ 		} else {
+@@ -2001,37 +2001,37 @@
+ 		}
+ 		}else if(sdiodev->chipid == PRODUCT_ID_AIC8800D80){
+ 		if (rwnx_plat_bin_fw_upload_android(sdiodev, RAM_FMAC_FW_ADDR, aicbsp_firmware_list[aicbsp_info.cpmode].wl_fw)) {
+-			printk("8800d80 download wifi fw fail\n");
++			printk(KERN_ERR "8800d80 download wifi fw fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_patch_config_8800d80(sdiodev)) {
+-			printk("aicwifi_patch_config_8800d80 fail\n");
++			printk(KERN_ERR "aicwifi_patch_config_8800d80 fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_sys_config_8800d80(sdiodev)) {
+-			printk("aicwifi_patch_config_8800d80 fail\n");
++			printk(KERN_ERR "aicwifi_patch_config_8800d80 fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_start_from_bootrom(sdiodev)) {
+-			printk("8800d80 wifi start fail\n");
++			printk(KERN_ERR "8800d80 wifi start fail\n");
+ 			return -1;
+ 		}
+ 	}else if(sdiodev->chipid == PRODUCT_ID_AIC8800D80X2){
+ 		if (rwnx_plat_bin_fw_upload_android(sdiodev, fw_addr, aicbsp_firmware_list[aicbsp_info.cpmode].wl_fw)) {
+-			printk("8800d80x2 download wifi fw fail\n");
++			printk(KERN_ERR "8800d80x2 download wifi fw fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_patch_config_8800d80x2(sdiodev)) {
+-			printk("aicwifi_patch_config_8800d80x2 fail\n");
++			printk(KERN_ERR "aicwifi_patch_config_8800d80x2 fail\n");
+ 			return -1;
+ 		}
+ 
+ 		if (aicwifi_start_from_bootrom(sdiodev)) {
+-			printk("8800d80x2 wifi start fail\n");
++			printk(KERN_ERR "8800d80x2 wifi start fail\n");
+ 			return -1;
+ 		}
+ 	}
+@@ -2283,7 +2283,7 @@
+ int aicbsp_resv_mem_init(void)
+ {
+     int i = 0;
+-	printk("%s \n",__func__);
++	printk(KERN_DEBUG "%s \n",__func__);
+     for (i = 0; i < sizeof(resv_skb) / sizeof(resv_skb[0]); i++) {
+             resv_skb[i].skb = dev_alloc_skb(resv_skb[i].size);
+     }
+@@ -2293,7 +2293,7 @@
+ int aicbsp_resv_mem_deinit(void)
+ {
+     int i = 0;
+-	printk("%s \n",__func__);
++	printk(KERN_DEBUG "%s \n",__func__);
+     for (i = 0; i < sizeof(resv_skb) / sizeof(resv_skb[0]); i++) {
+             if (resv_skb[i].used == 0 && resv_skb[i].skb)
+                     dev_kfree_skb(resv_skb[i].skb);
+@@ -2322,7 +2322,7 @@
+             }
+     }
+ 
+-    printk("aicbsp: %s, alloc %s succuss, id: %d, size: %d\n", __func__,
++    printk(KERN_DEBUG "aicbsp: %s, alloc %s succuss, id: %d, size: %d\n", __func__,
+                     resv_skb[id].name, resv_skb[id].id, resv_skb[id].size);
+ 
+     resv_skb[id].used = 1;
+@@ -2336,7 +2336,7 @@
+ void aicbsp_resv_mem_kfree_skb(struct sk_buff *skb, uint32_t id)
+ {
+ 	resv_skb[id].used = 0;
+-	printk("aicbsp: %s, free %s succuss, id: %d, size: %d\n", __func__,
++	printk(KERN_DEBUG "aicbsp: %s, free %s succuss, id: %d, size: %d\n", __func__,
+                     resv_skb[id].name, resv_skb[id].id, resv_skb[id].size);
+ }
+ EXPORT_SYMBOL_GPL(aicbsp_resv_mem_kfree_skb);
+diff -ruN a/aic8800_bsp/aic_bsp_main.c b/aic8800_bsp/aic_bsp_main.c
+--- a/aic8800_bsp/aic_bsp_main.c	2026-10-19 08:52:59
++++ b/aic8800_bsp/aic_bsp_main.c	2026-10-19 10:06:20
+@@ -322,7 +322,7 @@
+ 	}
+ 
+ 	aicbsp_info.cpmode = val;
+-	printk("%s, set mode to: %lu[%s] done\n", __func__, val, aicbsp_firmware_list[val].desc);
++	printk(KERN_DEBUG "%s, set mode to: %lu[%s] done\n", __func__, val, aicbsp_firmware_list[val].desc);
+ 
+ 	return count;
+ }
+@@ -433,8 +433,8 @@
+ static int __init aicbsp_init(void)
+ {
+ 	int ret;
+-	printk("%s\n", __func__);
+-	printk("RELEASE_DATE:%s\r\n", RELEASE_DATE);
++	printk(KERN_DEBUG "%s\n", __func__);
++	printk(KERN_DEBUG "RELEASE_DATE:%s\r\n", RELEASE_DATE);
+ 
+ 	aicbsp_info.cpmode = testmode;
+ 
+@@ -487,7 +487,7 @@
+ #ifdef CONFIG_PREALLOC_TXQ
+     aicwf_prealloc_txq_free();
+ #endif
+-	printk("%s\n", __func__);
++	printk(KERN_DEBUG "%s\n", __func__);
+ }
+ 
+ module_init(aicbsp_init);
+diff -ruN a/aic8800_bsp/aicsdio.c b/aic8800_bsp/aicsdio.c
+--- a/aic8800_bsp/aicsdio.c	2026-10-19 08:52:59
++++ b/aic8800_bsp/aicsdio.c	2026-10-19 10:06:20
+@@ -115,7 +115,7 @@
+ 		func->vendor != SDIO_VENDOR_ID_AIC8800D80 &&
+ 		func->device != SDIO_DEVICE_ID_AIC8800D80 &&
+ 		func->device != SDIO_DEVICE_ID_AIC8800D80_FUNC2){
+-			printk("VID:%x DID:%X \r\n", func->vendor, func->device);
++			printk(KERN_DEBUG "VID:%x DID:%X \r\n", func->vendor, func->device);
+ 			aicbsp_load_fw_in_fdrv = true;
+     }
+ 
+@@ -207,7 +207,7 @@
+ #ifdef CONFIG_GPIO_WAKEUP
+ 			//BT_SLEEP:true,BT_WAKEUP:false
+ 			rfkill_rk_sleep_bt(true);
+-			printk("%s BT wake default to SLEEP\r\n", __func__);
++			printk(KERN_DEBUG "%s BT wake default to SLEEP\r\n", __func__);
+ #endif
+ #endif
+ 
+@@ -374,7 +374,7 @@
+ 	bus_if->bus_priv.sdio = sdiodev;
+ 	if(sdiodev->chipid == PRODUCT_ID_AIC8800DC || sdiodev->chipid == PRODUCT_ID_AIC8800DW){
+ 		dev_set_drvdata(&sdiodev->func_msg->dev, bus_if);
+-		printk("the device is PRODUCT_ID_AIC8800DC \n");
++		printk(KERN_DEBUG "the device is PRODUCT_ID_AIC8800DC \n");
+ 	}
+ 	dev_set_drvdata(&func->dev, bus_if);
+ 	sdiodev->dev = &func->dev;
+@@ -499,7 +499,7 @@
+ #ifdef CONFIG_GPIO_WAKEUP
+ 		//BT_SLEEP:true,BT_WAKEUP:false
+ 		rfkill_rk_sleep_bt(true);
+-		printk("%s BT wake to SLEEP\r\n", __func__);
++		printk(KERN_DEBUG "%s BT wake to SLEEP\r\n", __func__);
+ #endif
+ #endif
+ 
+@@ -589,7 +589,7 @@
+ 	if (down_timeout(&aic_chipup_sem, msecs_to_jiffies(2000)) == 0) {
+ 		aicbsp_unreg_sdio_notify();
+ 		if(aicbsp_load_fw_in_fdrv){
+-			printk("%s load fw in fdrv\r\n", __func__);
++			printk(KERN_DEBUG "%s load fw in fdrv\r\n", __func__);
+ 			return -1;
+ 		}
+ 		return 0;
+@@ -651,7 +651,7 @@
+ 		//may add mmc_rescan here
+ 	}
+ 	if (down_timeout(&aicbsp_probe_semaphore, msecs_to_jiffies(2000)) != 0){
+-		printk("%s aicbsp_sdio_probe fail\r\n", __func__);
++		printk(KERN_ERR "%s aicbsp_sdio_probe fail\r\n", __func__);
+ 		return -1;
+ 	}
+ 
+@@ -1042,7 +1042,7 @@
+ 		while ((buffer_cnt <= 0 || (buffer_cnt > 0 && len > (buffer_cnt * BUFFER_SIZE))) && retry < 10) {
+ 			retry++;
+ 			buffer_cnt = aicwf_sdio_flow_ctrl(sdiodev);
+-			printk("buffer_cnt = %d\n", buffer_cnt);
++			printk(KERN_DEBUG "buffer_cnt = %d\n", buffer_cnt);
+ 		}
+ 	}
+ 	down(&sdiodev->tx_priv->cmd_txsema);
+@@ -1622,7 +1622,7 @@
+ 
+ 	#ifdef CONFIG_PREALLOC_RX_SKB
+ 	if (list_empty(&aic_rx_buff_list.rxbuff_list)) {
+-        printk("%s %d, rxbuff list is empty\n", __func__, __LINE__);
++        printk(KERN_DEBUG "%s %d, rxbuff list is empty\n", __func__, __LINE__);
+         return;
+     }
+ 	#endif
+@@ -1706,7 +1706,7 @@
+ 
+ 	sdio_dbg("%s\n", __func__);
+ 	if (sdiodev->func == NULL) {
+-		printk("%s, NULL sdio func\n", __func__);
++		printk(KERN_DEBUG "%s, NULL sdio func\n", __func__);
+ 		return;
+ 	}
+ 
+diff -ruN a/aic8800_bsp/aicsdio_txrxif.h b/aic8800_bsp/aicsdio_txrxif.h
+--- a/aic8800_bsp/aicsdio_txrxif.h	2026-10-19 08:52:59
++++ b/aic8800_bsp/aicsdio_txrxif.h	2026-10-19 10:06:20
+@@ -34,15 +34,15 @@
+ #define sdio_err(fmt, ...)          pr_err("aicbsp: sdio_err:<%s,%d>: " fmt, __func__, __LINE__, ##__VA_ARGS__)
+ #define usb_err(fmt, ...)           pr_err("aicbsp: usb_err:<%s,%d>: " fmt, __func__, __LINE__, ##__VA_ARGS__)
+ #if DBG_LEVEL >= DEBUG_DEBUG_LEVEL
+-#define sdio_dbg(fmt, ...)          printk("aicbsp: " fmt, ##__VA_ARGS__)
+-#define usb_dbg(fmt, ...)           printk("aicbsp: " fmt, ##__VA_ARGS__)
++#define sdio_dbg(fmt, ...)          printk(KERN_DEBUG "aicbsp: " fmt, ##__VA_ARGS__)
++#define usb_dbg(fmt, ...)           printk(KERN_DEBUG "aicbsp: " fmt, ##__VA_ARGS__)
+ #else
+ #define sdio_dbg(fmt, ...)
+ #define usb_dbg(fmt, ...)
+ #endif
+ #if DBG_LEVEL >= DEBUG_INFO_LEVEL
+-#define sdio_info(fmt, ...)         printk("aicbsp: " fmt, ##__VA_ARGS__)
+-#define usb_info(fmt, ...)          printk("aicbsp: " fmt, ##__VA_ARGS__)
++#define sdio_info(fmt, ...)         printk(KERN_DEBUG "aicbsp: " fmt, ##__VA_ARGS__)
++#define usb_info(fmt, ...)          printk(KERN_DEBUG "aicbsp: " fmt, ##__VA_ARGS__)
+ #else
+ #define sdio_info(fmt, ...)
+ #define usb_info(fmt, ...)
+diff -ruN a/aic8800_fdrv/aic_priv_cmd.c b/aic8800_fdrv/aic_priv_cmd.c
+--- a/aic8800_fdrv/aic_priv_cmd.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/aic_priv_cmd.c	2026-10-19 10:06:20
+@@ -209,7 +209,7 @@
+ 		*line++ = '\0';         /* terminate current arg     */
+ 	}
+ 
+-	printk("** Too many args (max. %d) **\n", CMD_MAXARGS);
++	printk(KERN_DEBUG "** Too many args (max. %d) **\n", CMD_MAXARGS);
+ 
+ 	return nargs;
+ }
+@@ -1296,7 +1296,7 @@
+ 	s8_l func;
+ 	if (argc > 1) {
+ 		func = (s8_l)command_strtoul(argv[1], NULL, 10);
+-		printk("set txpwr loss: %d\n", func);
++		printk(KERN_DEBUG "set txpwr loss: %d\n", func);
+ 		if (g_rwnx_plat->sdiodev->chipid == PRODUCT_ID_AIC8800D80 ||
+ 			g_rwnx_plat->sdiodev->chipid == PRODUCT_ID_AIC8800D80N ||
+ 			g_rwnx_plat->sdiodev->chipid == PRODUCT_ID_AIC8800D80WN){
+@@ -1312,7 +1312,7 @@
+ 			AICWFDBG(LOGINFO,"error:don't support 8800D");
+ 		}
+ 	} else {
+-		printk("wrong args\n");
++		printk(KERN_DEBUG "wrong args\n");
+ 		return -EINVAL;
+ 	}
+ 	return 0;
+@@ -1946,10 +1946,10 @@
+ static void print_help(const char *cmd)
+ {
+ 	int n;
+-	printk("commands:\n");
++	printk(KERN_DEBUG "commands:\n");
+ 	for (n = 0; aic_priv_commands[n].cmd; n++) {
+ 		if (cmd != NULL)
+-			printk("%s %s\n", aic_priv_commands[n].cmd, aic_priv_commands[n].usage);
++			printk(KERN_DEBUG "%s %s\n", aic_priv_commands[n].cmd, aic_priv_commands[n].usage);
+ 	}
+ }
+ 
+@@ -2047,7 +2047,7 @@
+ 	vendor_extension_len = 0;
+ 	memcpy(databyte, command + command_index, 2);
+ 	vendor_extension_len = command_strtoul(databyte, NULL, 16);
+-	printk("%s len:%d \r\n", __func__, vendor_extension_len);
++	printk(KERN_DEBUG "%s len:%d \r\n", __func__, vendor_extension_len);
+ 
+ 	//parser command and save data in vendor_extension_data
+ 	for(data_index = 0;data_index < vendor_extension_len; data_index++){
+@@ -2270,7 +2270,7 @@
+ 		}
+ 	}
+ 	if ((priv_cmd.total_len > PRIVATE_COMMAND_MAX_LEN) || (priv_cmd.total_len < 0)) {
+-		printk("%s: buf length invalid:%d\n", __FUNCTION__, priv_cmd.total_len);
++		printk(KERN_ERR "%s: buf length invalid:%d\n", __FUNCTION__, priv_cmd.total_len);
+ 		ret = -EINVAL;
+ 		goto exit;
+ 	}
+@@ -2279,7 +2279,7 @@
+ 	command = kmalloc((buf_size + 1), GFP_KERNEL);
+ 
+ 	if (!command) {
+-		printk("%s: failed to allocate memory\n", __FUNCTION__);
++		printk(KERN_ERR "%s: failed to allocate memory\n", __FUNCTION__);
+ 		ret = -ENOMEM;
+ 		goto exit;
+ 	}
+@@ -2305,7 +2305,7 @@
+ 			goto exit;
+ 			}
+ 			if (!country || strlen(country) < RWNX_COUNTRY_CODE_LEN) {
+-				printk("%s: invalid country code\n", __func__);
++				printk(KERN_ERR "%s: invalid country code\n", __func__);
+ 				ret = -EINVAL;
+ 				goto exit;
+ 			}
+@@ -2313,9 +2313,9 @@
+ 			for(index = 0; index < reg_regdb_size; index++){
+ 				regdomain = getRegdomainFromRwnxDBIndex(vif->rwnx_hw->wiphy, index);
+ 				if((ret = regulatory_set_wiphy_regd(vif->rwnx_hw->wiphy, regdomain))){
+-					printk("regulatory_set_wiphy_regd fail \r\n");
++					printk(KERN_ERR "regulatory_set_wiphy_regd fail \r\n");
+ 				}else{
+-					printk("regulatory_set_wiphy_regd ok \r\n");
++					printk(KERN_DEBUG "regulatory_set_wiphy_regd ok \r\n");
+ 				}
+ 			}
+ #endif
+@@ -2323,7 +2323,7 @@
+ 			regdomain = getRegdomainFromRwnxDB(vif->rwnx_hw->wiphy, country);
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 0, 0)
+ 			if((ret = regulatory_set_wiphy_regd(vif->rwnx_hw->wiphy, regdomain))){
+-				printk("regulatory_set_wiphy_regd fail \r\n");
++				printk(KERN_ERR "regulatory_set_wiphy_regd fail \r\n");
+ 			}
+ #else
+ 			wiphy_apply_custom_regulatory(vif->rwnx_hw->wiphy, regdomain);
+@@ -2466,14 +2466,14 @@
+ 			command[0] = '\0';
+ 		}
+ 		if (bytes_written >= priv_cmd.total_len) {
+-			printk("%s: err. bytes_written:%d >= buf_size:%d \n",
++			printk(KERN_ERR "%s: err. bytes_written:%d >= buf_size:%d \n",
+ 				__FUNCTION__, bytes_written, buf_size);
+ 			goto exit;
+ 		}
+ 		bytes_written++;
+ 		priv_cmd.used_len = bytes_written;
+ 		if (copy_to_user(priv_cmd.buf, command, bytes_written)) {
+-			printk("%s: failed to copy data to user buffer\n", __FUNCTION__);
++			printk(KERN_ERR "%s: failed to copy data to user buffer\n", __FUNCTION__);
+ 			ret = -EFAULT;
+ 		}
+ 	} else {
+@@ -2516,7 +2516,7 @@
+ 	u32 cmd, len = 0, flags = 0;
+ 	char *buf = NULL;
+ 	struct dbg_custom_msg_cfm *cust_msg_cfm;
+-	printk("cmd,%s,%ld\n",command,strlen(command));
++	printk(KERN_DEBUG "cmd,%s,%ld\n",command,strlen(command));
+ 	if (strncasecmp(command, CMD_GET_VERSION_STR, strlen(CMD_GET_VERSION_STR)) == 0) {
+ 		cmd = CUST_CMD_GET_VERSION;
+ 		max_bytes_to_read = 32; // max str len for version
+@@ -2545,11 +2545,11 @@
+ 		buf = command + (strlen(CMD_SET_VAR_STR) + 1);
+ 		max_bytes_to_read = 0;
+ 	} else {
+-		printk("invalid cmd: %s\r\n", command);
++		printk(KERN_ERR "invalid cmd: %s\r\n", command);
+ 		return -1;
+ 	}
+ 	if (len < 0) {
+-		printk("invalid len: %d\r\n", len);
++		printk(KERN_ERR "invalid len: %d\r\n", len);
+ 		return -3;
+ 	}
+ 	#ifdef AICWF_SDIO_SUPPORT
+@@ -2560,12 +2560,12 @@
+ 	#endif
+ 	cust_msg_cfm = (struct dbg_custom_msg_cfm *)kmalloc((offsetof(struct dbg_custom_msg_cfm, buf) + max_bytes_to_read), GFP_KERNEL);
+ 	if (cust_msg_cfm == NULL) {
+-		printk("msg cfm alloc fail\r\n");
++		printk(KERN_ERR "msg cfm alloc fail\r\n");
+ 		return -2;
+ 	}
+ 	rwnx_send_dbg_custom_msg_req(p_rwnx_hw, cmd, buf, len, flags, cust_msg_cfm);
+ 	bytes_read = cust_msg_cfm->len;
+-	printk("Custom msg cfm: cmd=%d, len=%d, status=%x\n", cust_msg_cfm->cmd, bytes_read, cust_msg_cfm->status);
++	printk(KERN_DEBUG "Custom msg cfm: cmd=%d, len=%d, status=%x\n", cust_msg_cfm->cmd, bytes_read, cust_msg_cfm->status);
+ 	if (bytes_read) {
+ 		memcpy(command, cust_msg_cfm->buf, bytes_read);
+ 		command[bytes_read] = '\0';
+@@ -2573,7 +2573,7 @@
+ 		command[0] = '\0';
+ 	}
+ 	if (cust_msg_cfm->status) {
+-		printk("cfm status: %x", cust_msg_cfm->status);
++		printk(KERN_DEBUG "cfm status: %x", cust_msg_cfm->status);
+ 	}
+ 	return bytes_read;
+ }
+@@ -2631,7 +2631,7 @@
+ 		}
+ 	}
+ 	if ((priv_cmd.total_len > PRIVATE_COMMAND_MAX_LEN) || (priv_cmd.total_len < 0)) {
+-		printk("%s: buf length invalid:%d\n", __FUNCTION__, priv_cmd.total_len);
++		printk(KERN_ERR "%s: buf length invalid:%d\n", __FUNCTION__, priv_cmd.total_len);
+ 		ret = -EINVAL;
+ 		goto exit;
+ 	}
+@@ -2641,7 +2641,7 @@
+ 
+ 	if (!command)
+ 	{
+-		printk("%s: failed to allocate memory\n", __FUNCTION__);
++		printk(KERN_ERR "%s: failed to allocate memory\n", __FUNCTION__);
+ 		ret = -ENOMEM;
+ 		goto exit;
+ 	}
+@@ -2652,9 +2652,9 @@
+ 	command[priv_cmd.used_len] = '\0';
+ 
+ 	/* outputs */
+-	printk("%s: Devipc custom msg \"%s\" on %s\n", __FUNCTION__, command, ifr->ifr_name);
+-	printk("cmd = %x\n", cmd);
+-	printk("buf_size=%d\n", buf_size);
++	printk(KERN_DEBUG "%s: Devipc custom msg \"%s\" on %s\n", __FUNCTION__, command, ifr->ifr_name);
++	printk(KERN_DEBUG "cmd = %x\n", cmd);
++	printk(KERN_DEBUG "buf_size=%d\n", buf_size);
+ 
+ 
+ 	bytes_written = handle_custom_msg(command, priv_cmd.used_len);
+@@ -2663,14 +2663,14 @@
+ 		command[0] = '\0';
+ 		}
+ 		if (bytes_written >= priv_cmd.total_len) {
+-			printk("%s: err. bytes_written:%d >= buf_size:%d \n",
++			printk(KERN_ERR "%s: err. bytes_written:%d >= buf_size:%d \n",
+ 				__FUNCTION__, bytes_written, buf_size);
+ 			goto exit;
+ 		}
+ 		bytes_written++;
+ 		priv_cmd.used_len = bytes_written;
+ 		if (copy_to_user(priv_cmd.buf, command, bytes_written)) {
+-			printk("%s: failed to copy data to user buffer\n", __FUNCTION__);
++			printk(KERN_ERR "%s: failed to copy data to user buffer\n", __FUNCTION__);
+ 			ret = -EFAULT;
+ 		}
+ 	}
+diff -ruN a/aic8800_fdrv/aic_vendor.c b/aic8800_fdrv/aic_vendor.c
+--- a/aic8800_fdrv/aic_vendor.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/aic_vendor.c	2026-10-19 10:06:20
+@@ -77,7 +77,7 @@
+ 	if (rwnx_vif->wdev.iftype != NL80211_IFTYPE_STATION)
+ 		return res;
+ 
+-	printk("%s execution\n", __func__);
++	printk(KERN_DEBUG "%s execution\n", __func__);
+ 
+ 	//add send stop keep alive
+ 	res = 0;
+@@ -102,7 +102,7 @@
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+ 	struct rwnx_vif *rwnx_vif = container_of(wdev, struct rwnx_vif, wdev);
+ 	gfp_t kflags = in_atomic() ? GFP_ATOMIC : GFP_KERNEL;
+-	printk("%s\n", __func__);
++	printk(KERN_DEBUG "%s\n", __func__);
+ 
+ 	nla_for_each_attr(iter, data, len, rem) {
+ 		type = nla_type(iter);
+@@ -120,13 +120,13 @@
+ 		case MKEEP_ALIVE_ATTRIBUTE_IP_PKT:
+ 			if (!ip_pkt_len) {
+ 				ret = -EINVAL;
+-				printk("ip packet length is 0\n");
++				printk(KERN_DEBUG "ip packet length is 0\n");
+ 				goto exit;
+ 			}
+ 			ip_pkt = (u8 *)kzalloc(ip_pkt_len, kflags);
+ 			if (ip_pkt == NULL) {
+ 				ret = -ENOMEM;
+-				printk("Failed to allocate mem for ip packet\n");
++				printk(KERN_ERR "Failed to allocate mem for ip packet\n");
+ 				goto exit;
+ 			}
+ 			memcpy(ip_pkt, (u8 *)nla_data(iter), ip_pkt_len);
+@@ -149,14 +149,14 @@
+ 
+ 	if (ip_pkt == NULL) {
+ 		ret = -EINVAL;
+-		printk("ip packet is NULL\n");
++		printk(KERN_DEBUG "ip packet is NULL\n");
+ 		goto exit;
+ 	}
+ 
+ 	ret = aic_dev_start_mkeep_alive(rwnx_hw, rwnx_vif, mkeep_alive_id, ip_pkt, ip_pkt_len, src_mac,
+ 		dst_mac, period_msec);
+ 	if (ret < 0) {
+-		printk("start_mkeep_alive is failed ret: %d\n", ret);
++		printk(KERN_ERR "start_mkeep_alive is failed ret: %d\n", ret);
+ 	}
+ 
+ exit:
+@@ -176,7 +176,7 @@
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+ 	struct rwnx_vif *rwnx_vif = container_of(wdev, struct rwnx_vif, wdev);
+ 
+-	printk("%s\n", __func__);
++	printk(KERN_DEBUG "%s\n", __func__);
+ 	nla_for_each_attr(iter, data, len, rem) {
+ 		type = nla_type(iter);
+ 		switch (type) {
+@@ -192,7 +192,7 @@
+ 
+ 	ret = aic_dev_stop_mkeep_alive(rwnx_hw, rwnx_vif, mkeep_alive_id);
+ 	if (ret < 0) {
+-		printk("stop_mkeep_alive is failed ret: %d\n", ret);
++		printk(KERN_ERR "stop_mkeep_alive is failed ret: %d\n", ret);
+ 	}
+ 
+ 	return ret;
+@@ -334,7 +334,7 @@
+ 		type = nla_type(iter);
+ 		switch (type) {
+ 		case ANDR_WIFI_ATTRIBUTE_COUNTRY:
+-			printk("%s(%d), ANDR_WIFI_ATTRIBUTE_COUNTRY: %s\n", __func__, __LINE__, (char *)nla_data(iter));
++			printk(KERN_DEBUG "%s(%d), ANDR_WIFI_ATTRIBUTE_COUNTRY: %s\n", __func__, __LINE__, (char *)nla_data(iter));
+             country = (char *)nla_data(iter);
+             
+             AICWFDBG(LOGINFO, "%s country code:%c%c\n", __func__, 
+@@ -344,7 +344,7 @@
+             regdomain = getRegdomainFromRwnxDB(rwnx_hw->wiphy, country);
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 0, 0)
+             if((ret = regulatory_set_wiphy_regd(rwnx_hw->wiphy, regdomain))){
+-                printk("regulatory_set_wiphy_regd fail \r\n");
++                printk(KERN_ERR "regulatory_set_wiphy_regd fail \r\n");
+             }
+ #else
+             wiphy_apply_custom_regulatory(rwnx_hw->wiphy, regdomain);
+@@ -692,7 +692,7 @@
+ 		switch (type) {
+ 		case ANDR_WIFI_ATTRIBUTE_LATENCY_MODE:
+ 			latency_mode = nla_get_u32(iter);
+-			printk("%s,Setting latency mode %d\n", __func__, latency_mode);
++			printk(KERN_DEBUG "%s,Setting latency mode %d\n", __func__, latency_mode);
+ 			#ifdef AICWF_SDIO_SUPPORT
+ 			if (latency_mode) {
+ 				rwnx_send_me_set_lp_level(rwnx_hw, 0, 1);
+@@ -727,7 +727,7 @@
+ 	int ret;
+ 	struct sk_buff *reply;
+ 	uint32_t payload;
+-	printk("%s\n", __func__);
++	printk(KERN_DEBUG "%s\n", __func__);
+ 
+ 	/* APF_ATTRIBUTE_VERSION + APF_ATTRIBUTE_MAX_LEN */
+ 	payload = sizeof(u32) * 2;
+@@ -761,7 +761,7 @@
+ 	unsigned int mProgramLen = 0;
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+ 
+-	printk("%s\n", __func__);
++	printk(KERN_DEBUG "%s\n", __func__);
+ 
+ 	nla_for_each_attr(iter, data, len, rem) {
+ 		type = nla_type(iter);
+@@ -772,7 +772,7 @@
+ 			break;
+ 		case APF_ATTRIBUTE_PROGRAM:
+ 			if (mProgramLen > AIC_APF_MEM_SIZE || mProgramLen == 0) {
+-				printk("%s: apf program size invalid: %d (should > 0 and <= %d)\n",
++				printk(KERN_ERR "%s: apf program size invalid: %d (should > 0 and <= %d)\n",
+ 						__func__, mProgramLen, AIC_APF_MEM_SIZE);
+ 				return -EINVAL;
+ 			}
+@@ -796,7 +796,7 @@
+ 	int ret, payload, apf_mem_size;
+ 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
+ 
+-	printk("%s\n", __func__);
++	printk(KERN_DEBUG "%s\n", __func__);
+ 
+ 	apf_mem_size = AIC_APF_MEM_SIZE;
+ 	payload = sizeof(u32) + apf_mem_size;
+@@ -848,7 +848,7 @@
+ 		switch (type) {
+ 		case WIFI_VENDOR_ATTR_DRIVER_MAC_ADDR:
+ 			memcpy(mac, nla_data(iter), ETH_ALEN);
+-			printk("%s, %02X:%02X:%02X:%02X:%02X:%02X\n", __func__,
++			printk(KERN_DEBUG "%s, %02X:%02X:%02X:%02X:%02X:%02X\n", __func__,
+ 					mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+ 			break;
+ 		default:
+diff -ruN a/aic8800_fdrv/aicwf_compat_8800dc.c b/aic8800_fdrv/aicwf_compat_8800dc.c
+--- a/aic8800_fdrv/aicwf_compat_8800dc.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/aicwf_compat_8800dc.c	2026-10-19 10:06:20
+@@ -513,7 +513,7 @@
+         cfg_base = RAM_LMAC_FW_ADDR + 0x0164;
+     }
+     // init misc ram
+-    printk("%s\n", __func__);
++    printk(KERN_DEBUG "%s\n", __func__);
+     ret = rwnx_send_dbg_mem_read_req(rwnx_hw, cfg_base + 0x14, &cfm);
+     if (ret) {
+         AICWFDBG(LOGERROR, "rf misc ram[0x%x] rd fail: %d\n", cfg_base + 0x14, ret);
+diff -ruN a/aic8800_fdrv/aicwf_rx_prealloc.c b/aic8800_fdrv/aicwf_rx_prealloc.c
+--- a/aic8800_fdrv/aicwf_rx_prealloc.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/aicwf_rx_prealloc.c	2026-10-19 10:06:20
+@@ -20,7 +20,7 @@
+     spin_lock_irqsave(lock, flags);
+     if (list_empty(&aic_rx_buff_list.rxbuff_list)) {
+         spin_unlock_irqrestore(lock, flags);
+-        printk("%s %d, rxbuff list is empty\n", __func__, __LINE__);
++        printk(KERN_DEBUG "%s %d, rxbuff list is empty\n", __func__, __LINE__);
+         return NULL;
+     } else {
+ 		rxbuff = list_first_entry(&aic_rx_buff_list.rxbuff_list,
+@@ -29,7 +29,7 @@
+         atomic_dec(&aic_rx_buff_list.rxbuff_list_len);
+ 	}
+     spin_unlock_irqrestore(lock, flags);
+-    //printk("len:%d\n", aic_rx_buff_list.rxbuff_list_len);
++    //printk(KERN_DEBUG "len:%d\n", aic_rx_buff_list.rxbuff_list_len);
+     memset(rxbuff->data, 0, aic_rxbuff_size);
+     rxbuff->len = 0;
+     rxbuff->start = NULL;
+@@ -54,7 +54,7 @@
+     struct rx_buff *rxbuff;
+     int i = 0;
+ 
+-    printk("%s enter\n", __func__);
++    printk(KERN_DEBUG "%s enter\n", __func__);
+     INIT_LIST_HEAD(&aic_rx_buff_list.rxbuff_list);
+     
+ 	for (i = 0 ; i < aic_rxbuff_num_max ; i++) {
+@@ -62,7 +62,7 @@
+         if (rxbuff) {
+             rxbuff->data = kzalloc(aic_rxbuff_size, GFP_KERNEL);
+             if (rxbuff->data == NULL) {
+-                printk("failed to alloc rxbuff data\n");
++                printk(KERN_ERR "failed to alloc rxbuff data\n");
+                 kfree(rxbuff);
+                 continue;
+             }
+@@ -75,7 +75,7 @@
+         }
+     }
+ 
+-	printk("pre alloc rxbuff list len: %d\n", (int)atomic_read(&aic_rx_buff_list.rxbuff_list_len));
++	printk(KERN_DEBUG "pre alloc rxbuff list len: %d\n", (int)atomic_read(&aic_rx_buff_list.rxbuff_list_len));
+     return 0;
+ }
+ 
+@@ -84,9 +84,9 @@
+     struct rx_buff *rxbuff;
+     struct rx_buff *pos;
+     
+-    printk("%s enter\n", __func__);
++    printk(KERN_DEBUG "%s enter\n", __func__);
+ 
+-	printk("free pre alloc rxbuff list %d\n", (int)atomic_read(&aic_rx_buff_list.rxbuff_list_len));
++	printk(KERN_DEBUG "free pre alloc rxbuff list %d\n", (int)atomic_read(&aic_rx_buff_list.rxbuff_list_len));
+     list_for_each_entry_safe(rxbuff, pos, &aic_rx_buff_list.rxbuff_list, queue) {
+         list_del_init(&rxbuff->queue);
+         kfree(rxbuff->data);
+diff -ruN a/aic8800_fdrv/aicwf_sdio.c b/aic8800_fdrv/aicwf_sdio.c
+--- a/aic8800_fdrv/aicwf_sdio.c	2026-10-19 09:58:48
++++ b/aic8800_fdrv/aicwf_sdio.c	2026-10-19 10:06:20
+@@ -78,10 +78,10 @@
+         unsigned long i = 0;
+         uint8_t* data_ = (uint8_t* )data;
+ 
+-        printk("%s %s len:(%lu)\r\n", __func__, tag, len);
++        printk(KERN_DEBUG "%s %s len:(%lu)\r\n", __func__, tag, len);
+ 
+         for (i = 0; i < len; i += 16){
+-        printk("%02X %02X %02X %02X %02X %02X %02X %02X  %02X %02X %02X %02X %02X %02X %02X %02X\r\n",
++        printk(KERN_DEBUG "%02X %02X %02X %02X %02X %02X %02X %02X  %02X %02X %02X %02X %02X %02X %02X %02X\r\n",
+                 data_[0 + i],
+                 data_[1 + i],
+                 data_[2 + i],
+@@ -632,17 +632,17 @@
+ //For Rockchip
+ #ifdef CONFIG_PLATFORM_ROCKCHIP
+ 		hostwake_irq_num = rockchip_wifi_get_oob_irq();
+-		printk("%s hostwake_irq_num:%d \r\n", __func__, hostwake_irq_num);
++		printk(KERN_DEBUG "%s hostwake_irq_num:%d \r\n", __func__, hostwake_irq_num);
+ 		irq_flags = (IORESOURCE_IRQ | IORESOURCE_IRQ_HIGHLEVEL | IORESOURCE_IRQ_SHAREABLE) & IRQF_TRIGGER_MASK;
+-		printk("%s irq_flags:%d \r\n", __func__, irq_flags);
++		printk(KERN_DEBUG "%s irq_flags:%d \r\n", __func__, irq_flags);
+ 		wakeup_enable = 1;
+ #endif //CONFIG_PLATFORM_ROCKCHIP
+     //For Rockchip
+ #ifdef CONFIG_PLATFORM_ROCKCHIP2
+             hostwake_irq_num = rockchip_wifi_get_oob_irq();
+-            printk("%s hostwake_irq_num:%d \r\n", __func__, hostwake_irq_num);
++            printk(KERN_DEBUG "%s hostwake_irq_num:%d \r\n", __func__, hostwake_irq_num);
+             irq_flags = (IORESOURCE_IRQ | IORESOURCE_IRQ_HIGHLEVEL | IORESOURCE_IRQ_SHAREABLE) & IRQF_TRIGGER_MASK;
+-            printk("%s irq_flags:%d \r\n", __func__, irq_flags);
++            printk(KERN_DEBUG "%s irq_flags:%d \r\n", __func__, irq_flags);
+             wakeup_enable = 1;
+ #endif //CONFIG_PLATFORM_ROCKCHIP
+ 
+@@ -1106,7 +1106,7 @@
+ 
+ #if defined(CONFIG_AUTO_POWERSAVE)
+     if(aicwf_wakeup_lock_status(sdiodev->rwnx_hw)) {
+-        printk("%s ws active dont suspend", __func__);
++        printk(KERN_DEBUG "%s ws active dont suspend", __func__);
+         aicwf_sdio_pwr_stctl(sdiodev, SDIO_ACTIVE_ST);
+ 
+         if((sdiodev->chipid == PRODUCT_ID_AIC8800D80) ||
+@@ -1276,7 +1276,7 @@
+ #ifdef CONFIG_NANOPI_M4
+ 	if (aic_host_drv->card == NULL) {
+ 		__mmc_claim_host(aic_host_drv, NULL);
+-		printk("aic: >>>mmc_rescan_try_freq\n");
++		printk(KERN_DEBUG "aic: >>>mmc_rescan_try_freq\n");
+ 		mmc_rescan_try_freq(aic_host_drv, aic_max_freqs);
+ 		mmc_release_host(aic_host_drv);
+ 	}
+@@ -1447,7 +1447,7 @@
+ 				}
+ 				read_retry--;
+ 				if(read_retry < 90)
+-					printk("warning: read cnt %d\n", read_retry);
++					printk(KERN_ERR "warning: read cnt %d\n", read_retry);
+ 				udelay(500);
+ 			}
+ 		}
+@@ -1825,7 +1825,7 @@
+ 	size = sdiodev->rx_priv->data_len;
+ 	rxbuff =  aicwf_prealloc_rxbuff_alloc(&sdiodev->rx_priv->rxbuff_lock);
+ 	if (rxbuff == NULL) {
+-		printk("failed to alloc rxbuff\n");
++		printk(KERN_ERR "failed to alloc rxbuff\n");
+ 		return NULL;
+ 	}
+ 	rxbuff->len = 0;
+@@ -1835,7 +1835,7 @@
+ 
+ 	ret = aicwf_sdio_recv_pkt(sdiodev, rxbuff, size);
+ 	if (ret) {
+-		printk("%s %d, sdio recv pkt fail\n", __func__, __LINE__);
++		printk(KERN_ERR "%s %d, sdio recv pkt fail\n", __func__, __LINE__);
+ 		aicwf_prealloc_rxbuff_free(rxbuff, &sdiodev->rx_priv->rxbuff_lock);
+ 		return NULL;
+ 	}
+@@ -1904,7 +1904,7 @@
+ 		while ((buffer_cnt <= 0 || (buffer_cnt > 0 && len > (buffer_cnt * BUFFER_SIZE))) && retry < 10) {
+ 			retry++;
+ 			buffer_cnt = aicwf_sdio_flow_ctrl_msg(sdiodev);
+-			printk("buffer_cnt = %d\n", buffer_cnt);
++			printk(KERN_DEBUG "buffer_cnt = %d\n", buffer_cnt);
+ 		}
+ 	}
+ #endif
+@@ -2026,7 +2026,7 @@
+ #ifdef CONFIG_TX_NETIF_FLOWCTRL
+ 	spin_lock_irqsave(&sdiodev->tx_flow_lock, flags);
+ 	if (atomic_read(&sdiodev->tx_priv->tx_pktcnt) < tx_fc_low_water) {
+-		//printk("sdiodev->tx_priv->tx_pktcnt < tx_fc_low_water:%d %d\r\n",
++		//printk(KERN_DEBUG "sdiodev->tx_priv->tx_pktcnt < tx_fc_low_water:%d %d\r\n",
+ 		//	  atomic_read(&sdiodev->tx_priv->tx_pktcnt), tx_fc_low_water);
+ 		if (sdiodev->flowctrl) {
+ 			sdiodev->flowctrl = 0;
+@@ -2084,7 +2084,7 @@
+ #ifdef CONFIG_TX_NETIF_FLOWCTRL
+ 	spin_lock_irqsave(&sdiodev->tx_flow_lock, flags);
+ 	if (atomic_read(&sdiodev->tx_priv->tx_pktcnt) >= tx_fc_high_water) {
+-		//printk("sdiodev->tx_priv->tx_pktcnt >= tx_fc_high_water:%d %d\r\n",
++		//printk(KERN_DEBUG "sdiodev->tx_priv->tx_pktcnt >= tx_fc_high_water:%d %d\r\n",
+ 		//	atomic_read(&sdiodev->tx_priv->tx_pktcnt), tx_fc_high_water);
+ 		if (!sdiodev->flowctrl) {
+ 			sdiodev->flowctrl = 1;
+@@ -2152,11 +2152,11 @@
+ 		|| ((atomic_read(&tx_priv->aggr_count) != 0) && (aggr_len == 0))) {
+ 		if (aggr_len > 0){
+ #ifdef CONFIG_SDIO_ADMA
+-			printk("len %d  seg_cnt %d aggr_cnt %d avail_cnt %d  \n",aggr_len,tx_priv->aggr_segcnt,atomic_read(&tx_priv->aggr_count),tx_priv->fw_avail_bufcnt );
++			printk(KERN_DEBUG "len %d  seg_cnt %d aggr_cnt %d avail_cnt %d  \n",aggr_len,tx_priv->aggr_segcnt,atomic_read(&tx_priv->aggr_count),tx_priv->fw_avail_bufcnt );
+ #endif
+             aicwf_sdio_aggrbuf_reset(tx_priv);
+ #ifdef CONFIG_SDIO_ADMA
+-			printk("set len %d  seg_cnt %d aggr_cnt %d avail_cnt %d \n",aggr_len,tx_priv->aggr_segcnt,atomic_read(&tx_priv->aggr_count),tx_priv->fw_avail_bufcnt );
++			printk(KERN_DEBUG "set len %d  seg_cnt %d aggr_cnt %d avail_cnt %d \n",aggr_len,tx_priv->aggr_segcnt,atomic_read(&tx_priv->aggr_count),tx_priv->fw_avail_bufcnt );
+ #endif
+         }
+ 
+@@ -2184,7 +2184,7 @@
+ #ifdef CONFIG_TX_NETIF_FLOWCTRL
+ 		spin_lock_irqsave(&sdiodev->tx_flow_lock, flags);
+ 		if (atomic_read(&sdiodev->tx_priv->tx_pktcnt) < tx_fc_low_water) {
+-			//printk("sdiodev->tx_priv->tx_pktcnt < tx_fc_low_water:%d %d\r\n",
++			//printk(KERN_DEBUG "sdiodev->tx_priv->tx_pktcnt < tx_fc_low_water:%d %d\r\n",
+ 			//	  atomic_read(&sdiodev->tx_priv->tx_pktcnt), tx_fc_low_water);
+ 			if (sdiodev->flowctrl) {
+ 				sdiodev->flowctrl = 0;
+@@ -2257,8 +2257,8 @@
+ 		memcpy(tmp_skb->data, (u8 *)(long)&tmp_txdesc,sizeof(struct txdesc_api));
+ 		AICWFDBG(LOGTRACE,"need cfm len %d \n",tmp_skb->len);
+ 
+-		//printk("cfm alloc %p \n",tmp_skb);
+-		//printk("delay free %p \n",pkt);
++		//printk(KERN_DEBUG "cfm alloc %p \n",tmp_skb);
++		//printk(KERN_DEBUG "delay free %p \n",pkt);
+ 		aicwf_adma_add(tx_priv, tmp_skb);
+ 		tx_priv->copyd[tx_priv->aggr_segcnt -1] = true;
+ 	}else{
+@@ -2276,7 +2276,7 @@
+ 
+ 		//rwnx_data_dump("data",pkt->data,((pkt->len>64) ? 64 : pkt->len));
+ 
+-		//printk("alloc %p \n",pkt);
++		//printk(KERN_DEBUG "alloc %p \n",pkt);
+ 
+ 		aicwf_adma_add(tx_priv, pkt);
+ 		tx_priv->copyd[tx_priv->aggr_segcnt -1] = false;
+@@ -2406,7 +2406,7 @@
+ 	for(i=0;i<nents;i++){
+ 		scatter_buf = (struct sk_buff *)tx_priv->free_buf[i];
+ 		if(scatter_buf != NULL){
+-			//printk("free %p \n",scatter_buf);
++			//printk(KERN_DEBUG "free %p \n",scatter_buf);
+ 			if(tx_priv->copyd[i]){
+ 				kfree_skb(scatter_buf);
+ 				tx_priv->copyd[i] = false;
+@@ -2801,7 +2801,7 @@
+ 			break;
+ 		}
+ 		if (!wait_for_completion_interruptible(&sdiodev->pwrctrl_trgg)) {
+-			//printk("%s working\r\n", __func__);
++			//printk(KERN_DEBUG "%s working\r\n", __func__);
+ 
+ 			if (sdiodev->bus_if->state == BUS_DOWN_ST)
+ 				continue;
+@@ -2857,7 +2857,7 @@
+ 	#ifdef CONFIG_PREALLOC_RX_SKB
+ 	if (!aicwf_rxbuff_enqueue(sdiodev->dev, &rx_priv->rxq, pkt)) {
+ 		spin_unlock_irqrestore(&rx_priv->rxqlock, flags);
+-		printk("%s %d, enqueue rxq fail\n", __func__, __LINE__);
++		printk(KERN_ERR "%s %d, enqueue rxq fail\n", __func__, __LINE__);
+ 		aicwf_prealloc_rxbuff_free(pkt, &rx_priv->rxbuff_lock);
+ 		return;
+     }
+@@ -2907,7 +2907,7 @@
+ 
+ #ifdef CONFIG_PREALLOC_RX_SKB
+ 	if (list_empty(&aic_rx_buff_list.rxbuff_list)) {
+-		printk("%s %d, rxbuff list is empty\n", __func__, __LINE__);
++		printk(KERN_DEBUG "%s %d, rxbuff list is empty\n", __func__, __LINE__);
+ 		rwnx_wakeup_unlock(sdiodev->rwnx_hw->ws_irqrx);
+ 		return;
+ 	}
+@@ -3020,7 +3020,7 @@
+ {
+ 	uint timeout;
+ 
+-	//printk("%s duration:%d\r\n", __func__, duration);
++	//printk(KERN_DEBUG "%s duration:%d\r\n", __func__, duration);
+ 	if (sdiodev->bus_if->state == BUS_DOWN_ST && duration)
+ 		return;
+ 
+@@ -3512,10 +3512,10 @@
+ void rwnx_set_wifi_suspend(char onoff){
+ 	int ret = 0;
+ 	if (onoff == '0') {
+-		printk("%s resume \r\n", __func__);
++		printk(KERN_DEBUG "%s resume \r\n", __func__);
+ 		rwnx_send_me_set_lp_level(g_rwnx_plat->sdiodev->rwnx_hw, 0, 1);
+ 	}else{
+-		printk("%s suspend \r\n", __func__);
++		printk(KERN_DEBUG "%s suspend \r\n", __func__);
+ 		ret = rwnx_send_me_set_lp_level(g_rwnx_plat->sdiodev->rwnx_hw, 1, 0);
+ 		if (!ret) {
+ 			aicwf_sdio_pwr_stctl(g_rwnx_plat->sdiodev, SDIO_SLEEP_ST);
+@@ -3560,12 +3560,12 @@
+ 
+ 	wifi_suspend_node = proc_mkdir("wifi_suspend", NULL);
+ 	if (wifi_suspend_node == NULL) {
+-		printk("Unable to create /proc/wifi_suspend directory");
++		printk(KERN_DEBUG "Unable to create /proc/wifi_suspend directory");
+ 	}
+ 
+ 	ent = proc_create("suspend", 0660, wifi_suspend_node, &wifi_suspend_fops);
+ 	if (ent == NULL) {
+-		printk("Unable to create /proc/wifi_suspend/suspend");
++		printk(KERN_DEBUG "Unable to create /proc/wifi_suspend/suspend");
+ 	}
+ }
+ 
+diff -ruN a/aic8800_fdrv/aicwf_tcp_ack.c b/aic8800_fdrv/aicwf_tcp_ack.c
+--- a/aic8800_fdrv/aicwf_tcp_ack.c	2026-10-19 09:59:50
++++ b/aic8800_fdrv/aicwf_tcp_ack.c	2026-10-19 10:06:20
+@@ -5,11 +5,11 @@
+ extern int intf_tx(struct rwnx_hw *priv,struct msg_buf *msg);
+ struct msg_buf *intf_tcp_alloc_msg(struct msg_buf *msg)
+ {
+-	//printk("%s \n",__func__);
++	//printk(KERN_DEBUG "%s \n",__func__);
+ 	int len=sizeof(struct msg_buf) ;
+ 	msg = kzalloc(len , /*GFP_KERNEL*/GFP_ATOMIC);
+ 	if(!msg)
+-		printk("%s: alloc failed \n", __func__);
++		printk(KERN_ERR "%s: alloc failed \n", __func__);
+ 	memset(msg,0,len);
+ 	return msg;
+ }
+@@ -17,7 +17,7 @@
+ void intf_tcp_drop_msg(struct rwnx_hw *priv,
+ 					    struct msg_buf *msg)
+ {
+-	//printk("%s \n",__func__);
++	//printk(KERN_DEBUG "%s \n",__func__);
+ 	if (msg->skb)
+ 		dev_kfree_skb_any(msg->skb);
+ 
+@@ -30,7 +30,7 @@
+ void tcp_ack_timeout(struct timer_list *t)
+ #endif
+ {
+-	//printk("%s \n",__func__);
++	//printk(KERN_DEBUG "%s \n",__func__);
+ 	struct tcp_ack_info *ack_info;
+ 	struct msg_buf *msg;
+ 	struct tcp_ack_manage *ack_m = NULL;
+@@ -66,7 +66,7 @@
+ 	struct tcp_ack_info *ack_info;
+ 	struct tcp_ack_manage *ack_m = &priv->ack_m;
+ 
+-	printk("%s \n",__func__);
++	printk(KERN_DEBUG "%s \n",__func__);
+ 	memset(ack_m, 0, sizeof(struct tcp_ack_manage));
+ 	ack_m->priv = priv;
+ 	spin_lock_init(&ack_m->lock);
+@@ -99,7 +99,7 @@
+ 	struct tcp_ack_manage *ack_m = &priv->ack_m;
+ 	struct msg_buf *drop_msg = NULL;
+ 
+-	printk("%s \n",__func__);
++	printk(KERN_DEBUG "%s \n",__func__);
+ 	atomic_set(&ack_m->enable, 0);
+ 
+ 	for (i = 0; i < TCP_ACK_NUM; i++) {
+@@ -153,7 +153,7 @@
+ int is_drop_tcp_ack(struct tcphdr *tcphdr, int tcp_tot_len,
+ 				unsigned short *win_scale)
+ {
+-	//printk("%s \n",__func__);
++	//printk(KERN_DEBUG "%s \n",__func__);
+ 	int drop = 1;
+ 	int len = tcphdr->doff * 4;
+ 	unsigned char *ptr;
+@@ -188,7 +188,7 @@
+ 				case TCPOPT_WINDOW:
+ 					if (*ptr < 15)
+ 						*win_scale = (1 << (*ptr));
+-					//printk("%d\n",*win_scale);
++					//printk(KERN_DEBUG "%d\n",*win_scale);
+ 					break;
+ 				default:
+ 					drop = 2;
+@@ -238,7 +238,7 @@
+ 
+ 	tcp_tot_len = ntohs(iphdr->tot_len) - ip_hdr_len;// tcp total len
+ 	ret = is_drop_tcp_ack(tcphdr, tcp_tot_len, win_scale);
+-	//printk("is drop:%d \n",ret);
++	//printk(KERN_DEBUG "is drop:%d \n",ret);
+ 
+ 	if (ret > 0) {
+ 		msg->saddr = iphdr->saddr;
+@@ -356,7 +356,7 @@
+ 	int ret = 0;
+ 	struct msg_buf *drop_msg = NULL;
+ 
+-	//printk("%s %d",__func__,type);
++	//printk(KERN_DEBUG "%s %d",__func__,type);
+ 	write_seqlock_bh(&ack_info->seqlock);
+ 
+ 	ack_info->last_time = jiffies;
+@@ -372,18 +372,18 @@
+ 			}
+ 
+ 			if (ack_info->msgbuf) {
+-				//printk("%lx \n",ack_info->msgbuf);
++				//printk(KERN_DEBUG "%lx \n",ack_info->msgbuf);
+ 				drop_msg = ack_info->msgbuf;
+ 				ack_info->msgbuf = NULL;
+ 				timer_delete(&ack_info->timer);
+ 			}else{
+-				//printk("msgbuf is NULL \n");
++				//printk(KERN_DEBUG "msgbuf is NULL \n");
+ 			}
+ 
+ 			ack_info->in_send_msg = NULL;
+ 			ack_info->drop_cnt = atomic_read(&ack_m->max_drop_cnt);
+ 		} else {
+-			printk("%s before abnormal ack: %d, %d\n",
++			printk(KERN_DEBUG "%s before abnormal ack: %d, %d\n",
+ 			       __func__, ack->seq, ack_msg->seq);
+ 			drop_msg = new_msgbuf;
+ 			ret = 1;
+@@ -418,7 +418,7 @@
+ 					  (jiffies + msecs_to_jiffies(5)));
+ 		}
+ 	} else {
+-		printk("%s before ack: %d, %d\n",
++		printk(KERN_DEBUG "%s before ack: %d, %d\n",
+ 		       __func__, ack->seq, ack_msg->seq);
+ 		drop_msg = new_msgbuf;
+ 		ret = 1;
+@@ -443,7 +443,7 @@
+ 	int ret = 0;
+ 	struct msg_buf *drop_msg = NULL;
+ 	//struct msg_buf * send_msg = NULL;
+-	//printk("",);
++	//printk(KERN_DEBUG "",);
+ 	write_seqlock_bh(&ack_info->seqlock);
+ 
+         ack_info->last_time = jiffies;
+@@ -483,7 +483,7 @@
+ 		
+ 		//ret = 1;
+ 	}else {
+-		printk("%s before ack: %d, %d\n",
++		printk(KERN_DEBUG "%s before ack: %d, %d\n",
+ 		       __func__, ack->seq, ack_msg->seq);
+ 		drop_msg = new_msgbuf;
+ 		ret = 1;
+@@ -540,7 +540,7 @@
+ 			       struct msg_buf *msgbuf,
+ 			       unsigned char *buf, unsigned int plen)
+ {
+-	//printk("%s \n",__func__);
++	//printk(KERN_DEBUG "%s \n",__func__);
+ 	int ret = 0;
+ 	int index, drop;
+ 	unsigned short win_scale = 0;
+@@ -552,7 +552,7 @@
+ 
+ 	tcp_ack_update(ack_m);
+ 	drop = tcp_check_ack(buf, &ack_msg, &win_scale);
+-	//printk("drop:%d win_scale:%d",drop,win_scale);
++	//printk(KERN_DEBUG "drop:%d win_scale:%d",drop,win_scale);
+ 	if (!drop && (0 == win_scale))
+ 		return 0;
+ 
+@@ -571,7 +571,7 @@
+ 			if ((win_scale!=0) && (win < (ack_m->ack_winsize * SIZE_KB)))
+ 			{	
+ 				drop = 2;
+-				printk("%d %d %d",win_scale,win,(ack_m->ack_winsize * SIZE_KB));
++				printk(KERN_DEBUG "%d %d %d",win_scale,win,(ack_m->ack_winsize * SIZE_KB));
+ 			}
+ 			ret = tcp_ack_handle_new(msgbuf, ack_m, ack_info,
+ 						&ack_msg, drop);
+diff -ruN a/aic8800_fdrv/aicwf_txrxif.c b/aic8800_fdrv/aicwf_txrxif.c
+--- a/aic8800_fdrv/aicwf_txrxif.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/aicwf_txrxif.c	2026-10-19 10:06:20
+@@ -471,7 +471,7 @@
+ 		}
+ 		data = skb->data;
+ 		pkt_len = (*skb->data | (*(skb->data + 1) << 8));
+-		//printk("p:%d, s:%d , %x\n", pkt_len, skb->len, data[2]);
++		//printk(KERN_DEBUG "p:%d, s:%d , %x\n", pkt_len, skb->len, data[2]);
+ 		if (pkt_len > 1600) {
+ 			dev_kfree_skb(skb);
+ 			atomic_dec(&rx_priv->rx_cnt);
+@@ -849,12 +849,12 @@
+     struct rx_buff *p = NULL;
+ 
+     if (pq->qcnt == 0) {
+-        printk("%s %d, rxq is empty\n", __func__, __LINE__);
++        printk(KERN_DEBUG "%s %d, rxq is empty\n", __func__, __LINE__);
+         return NULL;
+     }
+ 
+     if(list_empty(&pq->queuelist)) {
+-        printk("%s %d, rxq is empty\n", __func__, __LINE__);
++        printk(KERN_DEBUG "%s %d, rxq is empty\n", __func__, __LINE__);
+         return NULL;
+     } else {
+         p = list_first_entry(&pq->queuelist, struct rx_buff, queue);
+@@ -870,7 +870,7 @@
+ //    struct rx_buff *p = NULL;
+ 
+     if ((rxq == NULL) || (pkt == NULL)) {
+-        printk("%s %d, rxq or pkt is NULL\n", __func__, __LINE__);
++        printk(KERN_DEBUG "%s %d, rxq or pkt is NULL\n", __func__, __LINE__);
+         return false;
+     }
+ 
+@@ -878,11 +878,11 @@
+         if (rxbuff_queue_penq(rxq, pkt)) {
+             return true;
+         } else {
+-            printk("%s %d, rxbuff enqueue fail\n", __func__, __LINE__);
++            printk(KERN_ERR "%s %d, rxbuff enqueue fail\n", __func__, __LINE__);
+             return false;
+         }
+     } else {
+-        printk("%s %d, rxq or pkt is full\n", __func__, __LINE__);
++        printk(KERN_DEBUG "%s %d, rxq or pkt is full\n", __func__, __LINE__);
+         return false;
+     }
+ }
+diff -ruN a/aic8800_fdrv/aicwf_txrxif.h b/aic8800_fdrv/aicwf_txrxif.h
+--- a/aic8800_fdrv/aicwf_txrxif.h	2026-10-19 08:52:59
++++ b/aic8800_fdrv/aicwf_txrxif.h	2026-10-19 10:06:20
+@@ -40,18 +40,18 @@
+ #define sdio_err(fmt, ...)          pr_err("sdio_err:<%s,%d>: " fmt, __func__, __LINE__, ##__VA_ARGS__)
+ #define usb_err(fmt, ...)           pr_err("usb_err:<%s,%d>: " fmt, __func__, __LINE__, ##__VA_ARGS__)
+ #if DBG_LEVEL >= DEBUG_DEBUG_LEVEL
+-#define txrx_dbg(fmt, ...)          printk("txrx: " fmt, ##__VA_ARGS__)
+-#define sdio_dbg(fmt, ...)          printk("aicsdio: " fmt, ##__VA_ARGS__)
+-#define usb_dbg(fmt, ...)           printk("aicusb: " fmt, ##__VA_ARGS__)
++#define txrx_dbg(fmt, ...)          printk(KERN_DEBUG "txrx: " fmt, ##__VA_ARGS__)
++#define sdio_dbg(fmt, ...)          printk(KERN_DEBUG "aicsdio: " fmt, ##__VA_ARGS__)
++#define usb_dbg(fmt, ...)           printk(KERN_DEBUG "aicusb: " fmt, ##__VA_ARGS__)
+ #else
+ #define txrx_dbg(fmt, ...)
+ #define sdio_dbg(fmt, ...)
+ #define usb_dbg(fmt, ...)
+ #endif
+ #if DBG_LEVEL >= DEBUG_INFO_LEVEL
+-#define txrx_info(fmt, ...)         printk("aicsdio: " fmt, ##__VA_ARGS__)
+-#define sdio_info(fmt, ...)         printk("aicsdio: " fmt, ##__VA_ARGS__)
+-#define usb_info(fmt, ...)          printk("aicusb: " fmt, ##__VA_ARGS__)
++#define txrx_info(fmt, ...)         printk(KERN_DEBUG "aicsdio: " fmt, ##__VA_ARGS__)
++#define sdio_info(fmt, ...)         printk(KERN_DEBUG "aicsdio: " fmt, ##__VA_ARGS__)
++#define usb_info(fmt, ...)          printk(KERN_DEBUG "aicusb: " fmt, ##__VA_ARGS__)
+ #else
+ #define txrx_info(fmt, ...)
+ #define sdio_info(fmt, ...)
+diff -ruN a/aic8800_fdrv/rwnx_cmds.c b/aic8800_fdrv/rwnx_cmds.c
+--- a/aic8800_fdrv/rwnx_cmds.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/rwnx_cmds.c	2026-10-19 10:06:20
+@@ -152,10 +152,10 @@
+ 			if(!empty) {
+ 				spin_unlock_bh(&cmd_mgr->lock);
+ 				if(in_softirq()) {
+-					printk("in_softirq:check cmdqueue empty\n");
++					printk(KERN_DEBUG "in_softirq:check cmdqueue empty\n");
+ 					mdelay(10);
+ 				} else {
+-					printk("check cmdqueue empty\n");
++					printk(KERN_DEBUG "check cmdqueue empty\n");
+ 					msleep(50);
+ 				}
+ 			}
+@@ -219,13 +219,13 @@
+ 	) {
+ 		defer_push = true;
+ 		cmd->flags |= RWNX_CMD_FLAG_WAIT_PUSH;
+-		//printk("defer push: tkn=%d\r\n", cmd->tkn);
++		//printk(KERN_DEBUG "defer push: tkn=%d\r\n", cmd->tkn);
+ 	}
+ 
+ 	//spin_unlock_bh(&cmd_mgr->lock);
+ 	if (!defer_push) {
+ 		spin_unlock_bh(&cmd_mgr->lock);
+-		//printk("queue:id=%x, param_len=%u\n",cmd->a2e_msg->id, cmd->a2e_msg->param_len);
++		//printk(KERN_DEBUG "queue:id=%x, param_len=%u\n",cmd->a2e_msg->id, cmd->a2e_msg->param_len);
+ 		#ifdef AICWF_SDIO_SUPPORT
+ 		aicwf_set_cmd_tx((void *)(sdiodev), cmd->a2e_msg, sizeof(struct lmac_msg) + cmd->a2e_msg->param_len);
+ 		#else
+@@ -369,7 +369,7 @@
+ #endif
+ 			next->flags &= ~RWNX_CMD_FLAG_WAIT_PUSH;
+ 
+-			//printk("cmd_process, cmd->id=%d, tkn=%d\r\n",next->reqid, next->tkn);
++			//printk(KERN_DEBUG "cmd_process, cmd->id=%d, tkn=%d\r\n",next->reqid, next->tkn);
+ 			//rwnx_ipc_msg_push(rwnx_hw, next, RWNX_CMD_A2EMSG_LEN(next->a2e_msg));
+ #ifdef AICWF_SDIO_SUPPORT
+ 			aicwf_set_cmd_tx((void *)(sdiodev), next->a2e_msg, sizeof(struct lmac_msg) + next->a2e_msg->param_len);
+@@ -447,7 +447,7 @@
+ #ifdef CREATE_TRACE_POINTS
+ 	trace_msg_recv(msg->id);
+ #endif
+-	//printk("cmd->id=%x\n", msg->id);
++	//printk(KERN_DEBUG "cmd->id=%x\n", msg->id);
+ 	spin_lock_bh(&cmd_mgr->lock);
+ 	list_for_each_entry_safe(cmd, pos, &cmd_mgr->cmds, list) {
+ 		if (cmd->reqid == msg->id &&
+@@ -557,7 +557,7 @@
+ 	struct aic_usb_dev *usbdev = (struct aic_usb_dev *)dev;
+ 	struct aicwf_bus *bus = NULL;
+ 	if (!usbdev->state) {
+-		printk("down msg \n");
++		printk(KERN_DEBUG "down msg \n");
+ 		return;
+ 	}
+ 	bus = usbdev->bus_if;
+diff -ruN a/aic8800_fdrv/rwnx_debugfs.c b/aic8800_fdrv/rwnx_debugfs.c
+--- a/aic8800_fdrv/rwnx_debugfs.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/rwnx_debugfs.c	2026-10-19 10:06:20
+@@ -802,7 +802,7 @@
+ 	size_t nb_cpy;
+ 	char *log = fw_log_buffer;
+ 
+-	printk("%s, %d, %p, %p\n", __func__, priv->debugfs.fw_log.buf.size, priv->debugfs.fw_log.buf.start, priv->debugfs.fw_log.buf.dataend);
++	printk(KERN_DEBUG "%s, %d, %p, %p\n", __func__, priv->debugfs.fw_log.buf.size, priv->debugfs.fw_log.buf.start, priv->debugfs.fw_log.buf.dataend);
+ 	//spin_lock_bh(&priv->debugfs.fw_log.lock);
+ 
+ 	if ((priv->debugfs.fw_log.buf.start + priv->debugfs.fw_log.buf.size) >= priv->debugfs.fw_log.buf.dataend) {
+@@ -820,7 +820,7 @@
+ 	priv->debugfs.fw_log.buf.size -= nb_cpy;
+ 	//spin_unlock_bh(&priv->debugfs.fw_log.lock);
+ 
+-	printk("nb_cpy=%lu, not_cpy=%lu, start=%p, end=%p\n", (long unsigned int)nb_cpy, (long unsigned int)not_cpy, priv->debugfs.fw_log.buf.start, priv->debugfs.fw_log.buf.end);
++	printk(KERN_DEBUG "nb_cpy=%lu, not_cpy=%lu, start=%p, end=%p\n", (long unsigned int)nb_cpy, (long unsigned int)not_cpy, priv->debugfs.fw_log.buf.start, priv->debugfs.fw_log.buf.end);
+ 	return nb_cpy;
+ }
+ 
+@@ -830,7 +830,7 @@
+ {
+ 	//struct rwnx_hw *priv = file->private_data;
+ 
+-	printk("%s\n", __func__);
++	printk(KERN_DEBUG "%s\n", __func__);
+ 	return count;
+ }
+ DEBUGFS_READ_WRITE_FILE_OPS(fw_log);
+@@ -1243,17 +1243,17 @@
+     	buf[len] = '\0';
+ 
+ 	if (sscanf(buf, "%x %x %x" , &oper, &addr, &val ) > 0)
+-		printk("addr=%x, val=%x,oper=%d\n", addr, val, oper);
++		printk(KERN_DEBUG "addr=%x, val=%x,oper=%d\n", addr, val, oper);
+ 
+     	if(oper== 0) {
+ 		ret = rwnx_send_dbg_mem_read_req(priv, addr, &mem_read_cfm);
+-        	printk("[0x%x] = [0x%x]\n", mem_read_cfm.memaddr, mem_read_cfm.memdata);
++        	printk(KERN_DEBUG "[0x%x] = [0x%x]\n", mem_read_cfm.memaddr, mem_read_cfm.memdata);
+ 	} else if (oper == 1) {
+ 		ret = rwnx_send_dbg_mem_read_req(priv, addr, &mem_read_cfm);
+-		printk("before write : [0x%x] = [0x%x]\n", mem_read_cfm.memaddr, mem_read_cfm.memdata);
++		printk(KERN_DEBUG "before write : [0x%x] = [0x%x]\n", mem_read_cfm.memaddr, mem_read_cfm.memdata);
+ 		ret = rwnx_send_dbg_mem_block_write_req(priv, addr, 4, &val);
+ 		ret = rwnx_send_dbg_mem_read_req(priv, addr, &mem_read_cfm);
+-		printk("after write : [0x%x] = [0x%x]\n", mem_read_cfm.memaddr, mem_read_cfm.memdata);
++		printk(KERN_DEBUG "after write : [0x%x] = [0x%x]\n", mem_read_cfm.memaddr, mem_read_cfm.memdata);
+     	}
+ 
+ 	return count;
+@@ -1272,7 +1272,7 @@
+ 	u32_l hwconfig_id;
+ 	size_t len = min_t(size_t,count,sizeof(buf)-1);
+ 	int ret;
+-    printk("%s\n",__func__);
++    printk(KERN_DEBUG "%s\n",__func__);
+ 	//choose the type of write info by struct
+ 	//struct mm_set_vendor_trx_param_req trx_param;
+ 
+@@ -1284,76 +1284,76 @@
+ 	ret = sscanf(buf, "%x %x %x %x %x %x %x %x %x %x %x %x %x %x %x",
+                             &hwconfig_id, &addr[0], &addr[1], &addr[2], &addr[3], &addr[4], &addr[5], &addr[6], &addr[7], &addr[8], &addr[9], &addr[10], &addr[11], &addr[12], &addr[13]);
+ 	if(ret > 15) {
+-		printk("param error > 15\n");
++		printk(KERN_ERR "param error > 15\n");
+ 	} else {
+ 		switch(hwconfig_id)
+ 		    {
+ 		    case 0:
+ 			if(ret != 5) {
+-			    printk("param error  != 5\n");
++			    printk(KERN_ERR "param error  != 5\n");
+ 			    break;}
+ 			ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, NULL);
+-			printk("ACS_TXOP_REQ bk:0x%x be:0x%x vi:0x%x vo:0x%x\n",addr[0],  addr[1], addr[2], addr[3]);
++			printk(KERN_DEBUG "ACS_TXOP_REQ bk:0x%x be:0x%x vi:0x%x vo:0x%x\n",addr[0],  addr[1], addr[2], addr[3]);
+ 			break;
+ 		    case 1:
+ 			if(ret != 15) {
+-			    printk("param error  != 15\n");
++			    printk(KERN_ERR "param error  != 15\n");
+ 			    break;}
+ 			addr[12] = ~addr[12] + 1;
+ 			ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, NULL);
+-			printk("CHANNEL_ACCESS_REQ edca:%x,%x,%x,%x, vif:%x, retry_cnt:%x, rts:%x, long_nav:%x, cfe:%x, rc_retry_cnt:%x:%x:%x ccademod_th %x, remove_1m2m %x\n",
++			printk(KERN_DEBUG "CHANNEL_ACCESS_REQ edca:%x,%x,%x,%x, vif:%x, retry_cnt:%x, rts:%x, long_nav:%x, cfe:%x, rc_retry_cnt:%x:%x:%x ccademod_th %x, remove_1m2m %x\n",
+                                 addr[0],  addr[1], addr[2], addr[3], addr[4], addr[5], addr[6], addr[7], addr[8], addr[9], addr[10], addr[11], addr[12], addr[13]);
+ 			break;
+ 		    case 2:
+ 			if(ret != 7) {
+-		            printk("param error  != 7\n");
++		            printk(KERN_ERR "param error  != 7\n");
+ 			    break;}
+ 			ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, NULL);
+-			printk("MAC_TIMESCALE_REQ sifsA:%x,sifsB:%x,slot:%x,ofdm_delay:%x,long_delay:%x,short_delay:%x\n",
++			printk(KERN_DEBUG "MAC_TIMESCALE_REQ sifsA:%x,sifsB:%x,slot:%x,ofdm_delay:%x,long_delay:%x,short_delay:%x\n",
+                                 addr[0],  addr[1], addr[2], addr[3], addr[4], addr[5]);
+ 			break;
+ 		    case 3:
+                         if(ret != 6) {
+-		            printk("param error  != 6\n");
++		            printk(KERN_ERR "param error  != 6\n");
+ 			    break;}
+ 			addr[1] = ~addr[1] + 1;
+ 			addr[2] = ~addr[2] + 1;
+ 			addr[3] = ~addr[3] + 1;
+ 			addr[4] = ~addr[4] + 1;
+ 			ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, NULL);
+-			printk("CCA_THRESHOLD_REQ auto_cca:%d, cca20p_rise:%d cca20s_rise:%d cca20p_fail:%d cca20s_fail:%d\n",
++			printk(KERN_ERR "CCA_THRESHOLD_REQ auto_cca:%d, cca20p_rise:%d cca20s_rise:%d cca20p_fail:%d cca20s_fail:%d\n",
+                                 addr[0],  addr[1], addr[2], addr[3], addr[4]);
+ 			break;
+             case 4: // BWMODE_REQ
+                 if (ret != 2) {
+-                    printk("param error != 2\n");
++                    printk(KERN_ERR "param error != 2\n");
+                 } else {
+                     ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, NULL);
+-                    printk("BWMODE_REQ md=%d\n", addr[0]);
++                    printk(KERN_DEBUG "BWMODE_REQ md=%d\n", addr[0]);
+                 }
+             break;
+             case 5: // CHIP_TEMP_GET_REQ
+                 if (ret != 1) {
+-                    printk("param error != 1\n");
++                    printk(KERN_ERR "param error != 1\n");
+                 } else {
+                     ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, addr_out);
+-                    printk("CHIP_TEMP_GET_REQ degree=%d\n", addr_out[0]);
++                    printk(KERN_DEBUG "CHIP_TEMP_GET_REQ degree=%d\n", addr_out[0]);
+                 }
+             break;
+ 			case 6://AP_PS_LEVEL_SET_REQ
+ 				if (ret != 2) {
+-					printk("param error != 2\n");
++					printk(KERN_ERR "param error != 2\n");
+ 				} else {
+ 					ret = rwnx_send_vendor_hwconfig_req(priv, hwconfig_id, addr, NULL);
+-					printk("AP_PS_LEVEL_SET_REQ lvl=%d\n", addr[0]);
++					printk(KERN_DEBUG "AP_PS_LEVEL_SET_REQ lvl=%d\n", addr[0]);
+ 				}
+ 			break;
+             default:
+-			printk("param error\n");
++			printk(KERN_ERR "param error\n");
+ 			break;
+ 		}
+ 		if(ret) {
+-		    printk("rwnx_send_vendor_hwconfig_req fail: %x\n", ret);
++		    printk(KERN_ERR "rwnx_send_vendor_hwconfig_req fail: %x\n", ret);
+ 		}
+ 	}
+ 
+@@ -1374,7 +1374,7 @@
+     u32_l swconfig_id;
+     size_t len = min_t(size_t, count, sizeof(buf) - 1);
+     int ret;
+-    printk("%s\n", __func__);
++    printk(KERN_DEBUG "%s\n", __func__);
+ 
+     if (copy_from_user(buf, user_buf, len)) {
+         return -EFAULT;
+@@ -1383,84 +1383,84 @@
+     buf[len] = '\0';
+     ret = sscanf(buf, "%x %x %x", &swconfig_id, &addr[0], &addr[1]);
+     if (ret > 3) {
+-        printk("param error > 3\n");
++        printk(KERN_ERR "param error > 3\n");
+     } else {
+         switch (swconfig_id)
+         {
+             case 0: // BCN_CFG_REQ
+                 if (ret != 2) {
+-                    printk("param error != 2\n");
++                    printk(KERN_ERR "param error != 2\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("BCN_CFG_REQ set_en=%d, get_en=%d\n", addr[0], addr_out[0]);
++                    printk(KERN_DEBUG "BCN_CFG_REQ set_en=%d, get_en=%d\n", addr[0], addr_out[0]);
+                 }
+             break;
+ 
+             case 1: // TEMP_COMP_SET_REQ
+                 if (ret != 3) {
+-                    printk("param error != 3\n");
++                    printk(KERN_ERR "param error != 3\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("TEMP_COMP_SET_REQ set_en=%d, tmr=%dms, get_st=%d\n",
++                    printk(KERN_DEBUG "TEMP_COMP_SET_REQ set_en=%d, tmr=%dms, get_st=%d\n",
+                         addr[0], addr[1], addr_out[0]);
+                 }
+             break;
+ 
+             case 2: // TEMP_COMP_GET_REQ
+                 if (ret != 1) {
+-                    printk("param error != 1\n");
++                    printk(KERN_ERR "param error != 1\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("TEMP_COMP_GET_REQ get_st=%d, degree=%d\n", addr_out[0], addr_out[1]);
++                    printk(KERN_DEBUG "TEMP_COMP_GET_REQ get_st=%d, degree=%d\n", addr_out[0], addr_out[1]);
+ 					ic_temp = addr_out[1];
+ 				}
+             break;
+ 
+             case 3: // EXT_FLAGS_SET_REQ
+                 if (ret != 2) {
+-                    printk("param error != 2\n");
++                    printk(KERN_ERR "param error != 2\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("EXT_FLAGS_SET_REQ set ext_flags=0x%x, get ext_flags=0x%x\n",
++                    printk(KERN_DEBUG "EXT_FLAGS_SET_REQ set ext_flags=0x%x, get ext_flags=0x%x\n",
+                         addr[0], addr_out[0]);
+                 }
+             break;
+ 
+             case 4: // EXT_FLAGS_GET_REQ
+                 if (ret != 1) {
+-                    printk("param error != 1\n");
++                    printk(KERN_ERR "param error != 1\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("EXT_FLAGS_GET_REQ get ext_flags=0x%x\n", addr_out[0]);
++                    printk(KERN_DEBUG "EXT_FLAGS_GET_REQ get ext_flags=0x%x\n", addr_out[0]);
+                 }
+             break;
+ 
+             case 5: // EXT_FLAGS_MASK_SET_REQ
+                 if (ret != 3) {
+-                    printk("param error != 3\n");
++                    printk(KERN_ERR "param error != 3\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("EXT_FLAGS_MASK_SET_REQ set ext_flags mask=0x%x, val=0x%x, get ext_flags=0x%x\n",
++                    printk(KERN_DEBUG "EXT_FLAGS_MASK_SET_REQ set ext_flags mask=0x%x, val=0x%x, get ext_flags=0x%x\n",
+                         addr[0], addr[1], addr_out[0]);
+                 }
+             break;
+ 
+             case 9: //FWLOG_REDIR_ENABLE_REQ:
+                 if (ret != 1) {
+-                    printk("param error != 1\n");
++                    printk(KERN_ERR "param error != 1\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req(priv, swconfig_id, addr, addr_out);
+-                    printk("FWLOG_REDIR_ENABLE_REQ switch: %d\n", addr_out[0]);
++                    printk(KERN_DEBUG "FWLOG_REDIR_ENABLE_REQ switch: %d\n", addr_out[0]);
+                 }
+             break;
+ 
+             default:
+-                printk("param error\n");
++                printk(KERN_ERR "param error\n");
+                 break;
+         }
+ 
+         if (ret) {
+-            printk("rwnx_send_vendor_swconfig_req fail: %x\n", ret);
++            printk(KERN_ERR "rwnx_send_vendor_swconfig_req fail: %x\n", ret);
+         }
+     }
+ 
+@@ -1480,7 +1480,7 @@
+ 	u32_l hwconfig_id;
+ 	size_t len = min_t(size_t,count,sizeof(buf)-1);
+ 	int ret;
+-    printk("%s\n",__func__);
++    printk(KERN_DEBUG "%s\n",__func__);
+ 	//choose the type of write info by struct
+ 	//struct mm_set_vendor_trx_param_req trx_param;
+ 
+@@ -1492,71 +1492,71 @@
+ 	ret = sscanf(buf, "%x %x %x %x %x %x %x %x %x %x %x %x %x %x %x",
+                             &hwconfig_id, &addr[0], &addr[1], &addr[2], &addr[3], &addr[4], &addr[5], &addr[6], &addr[7], &addr[8], &addr[9], &addr[10], &addr[11], &addr[12], &addr[13]);
+ 	if(ret > 15) {
+-		printk("param error > 15\n");
++		printk(KERN_ERR "param error > 15\n");
+ 	} else {
+ 		switch(hwconfig_id)
+ 		    {
+ 		    case 0:
+ 			if(ret != 5) {
+-			    printk("param error  != 5\n");
++			    printk(KERN_ERR "param error  != 5\n");
+ 			    break;}
+ 			ret = rwnx_send_vendor_hwconfig_req_x2(priv, hwconfig_id, addr, NULL);
+-			printk("ACS_TXOP_REQ bk:0x%x be:0x%x vi:0x%x vo:0x%x\n",addr[0],  addr[1], addr[2], addr[3]);
++			printk(KERN_DEBUG "ACS_TXOP_REQ bk:0x%x be:0x%x vi:0x%x vo:0x%x\n",addr[0],  addr[1], addr[2], addr[3]);
+ 			break;
+ 		    case 1:
+ 			if(ret != 15) {
+-			    printk("param error  != 15\n");
++			    printk(KERN_ERR "param error  != 15\n");
+ 			    break;}
+ 			ret = rwnx_send_vendor_hwconfig_req_x2(priv, hwconfig_id, addr, NULL);
+-			printk("CHANNEL_ACCESS_REQ edca:%x,%x,%x,%x, vif:%x, retry_cnt:%x, rts:%x, long_nav:%x, cfe:%x, rc_retry_cnt:%x:%x:%x ccademod_th %x remove_1m2m %x\n",
++			printk(KERN_DEBUG "CHANNEL_ACCESS_REQ edca:%x,%x,%x,%x, vif:%x, retry_cnt:%x, rts:%x, long_nav:%x, cfe:%x, rc_retry_cnt:%x:%x:%x ccademod_th %x remove_1m2m %x\n",
+                                 addr[0],  addr[1], addr[2], addr[3], addr[4], addr[5], addr[6], addr[7], addr[8], addr[9], addr[10], addr[11], addr[12], addr[13]);
+ 			break;
+ 		    case 2:
+ 			if(ret != 7) {
+-		            printk("param error  != 7\n");
++		            printk(KERN_ERR "param error  != 7\n");
+ 			    break;}
+ 			ret = rwnx_send_vendor_hwconfig_req_x2(priv, hwconfig_id, addr, NULL);
+-			printk("MAC_TIMESCALE_REQ sifsA:%x,sifsB:%x,slot:%x,ofdm_delay:%x,long_delay:%x,short_delay:%x\n",
++			printk(KERN_DEBUG "MAC_TIMESCALE_REQ sifsA:%x,sifsB:%x,slot:%x,ofdm_delay:%x,long_delay:%x,short_delay:%x\n",
+                                 addr[0],  addr[1], addr[2], addr[3], addr[4], addr[5]);
+ 			break;
+ 		    case 3:
+                         if(ret != 6) {
+-		            printk("param error  != 6\n");
++		            printk(KERN_ERR "param error  != 6\n");
+ 			    break;}
+ 			addr[1] = ~addr[1] + 1;
+ 			addr[2] = ~addr[2] + 1;
+ 			addr[3] = ~addr[3] + 1;
+ 			addr[4] = ~addr[4] + 1;
+ 			ret = rwnx_send_vendor_hwconfig_req_x2(priv, hwconfig_id, addr, NULL);
+-			printk("CCA_THRESHOLD_REQ auto_cca:%d, cca20p_rise:%d cca20s_rise:%d cca20p_fail:%d cca20s_fail:%d\n",
++			printk(KERN_ERR "CCA_THRESHOLD_REQ auto_cca:%d, cca20p_rise:%d cca20s_rise:%d cca20p_fail:%d cca20s_fail:%d\n",
+                                 addr[0],  addr[1], addr[2], addr[3], addr[4]);
+ 			break;
+             case 4: // BWMODE_REQ
+                 if (ret != 2) {
+-                    printk("param error != 2\n");
++                    printk(KERN_ERR "param error != 2\n");
+                 } else {
+                     ret = rwnx_send_vendor_hwconfig_req_x2(priv, hwconfig_id, addr, NULL);
+-                    printk("BWMODE_REQ md=%d\n", addr[0]);
++                    printk(KERN_DEBUG "BWMODE_REQ md=%d\n", addr[0]);
+                 }
+             break;
+             case 5: // CHIP_TEMP_GET_REQ
+                 if (ret != 1) {
+-                    printk("param error != 1\n");
++                    printk(KERN_ERR "param error != 1\n");
+                 } else {
+                     ret = rwnx_send_vendor_hwconfig_req_x2(priv, hwconfig_id, addr, addr_out);
+-                    printk("CHIP_TEMP_GET_REQ degree=%d\n", addr_out[0]);
++                    printk(KERN_DEBUG "CHIP_TEMP_GET_REQ degree=%d\n", addr_out[0]);
+                 }
+             break;
+             case 6: // STBC_MCS_SET_REQ
+                 if (ret != 3) {
+-                    printk("param error != 3\n");
++                    printk(KERN_ERR "param error != 3\n");
+                 } else {
+-                    printk("ret=%d, id=%d, param=%x, %x\n", ret, hwconfig_id, addr[0], addr[1]);
++                    printk(KERN_DEBUG "ret=%d, id=%d, param=%x, %x\n", ret, hwconfig_id, addr[0], addr[1]);
+                     ret = rwnx_send_vendor_hwconfig_req_x2(priv, hwconfig_id, addr, addr_out);
+                 }
+             break;
+             case 7:
+-                    printk("ret=%d, id=%d, param=%x, %x\n", ret, hwconfig_id, addr[0], addr[1]);
++                    printk(KERN_DEBUG "ret=%d, id=%d, param=%x, %x\n", ret, hwconfig_id, addr[0], addr[1]);
+                     ret = rwnx_send_vendor_hwconfig_req_x2(priv, hwconfig_id, addr, addr_out);
+             break;
+             case 8:
+@@ -1567,11 +1567,11 @@
+                 ret = rwnx_send_vendor_hwconfig_req_x2(priv, hwconfig_id, addr, addr_out);
+                 break;
+ 		    default:
+-			printk("param error:%d\n", hwconfig_id);
++			printk(KERN_ERR "param error:%d\n", hwconfig_id);
+ 			break;
+ 		}
+ 		if(ret) {
+-		    printk("rwnx_send_vendor_hwconfig_req fail: %x\n", ret);
++		    printk(KERN_ERR "rwnx_send_vendor_hwconfig_req fail: %x\n", ret);
+ 		}
+ 	}
+ 
+@@ -1591,7 +1591,7 @@
+     u32_l swconfig_id;
+     size_t len = min_t(size_t, count, sizeof(buf) - 1);
+     int ret;
+-    printk("%s\n", __func__);
++    printk(KERN_DEBUG "%s\n", __func__);
+ 
+     if (copy_from_user(buf, user_buf, len)) {
+         return -EFAULT;
+@@ -1600,87 +1600,87 @@
+     buf[len] = '\0';
+     ret = sscanf(buf, "%x %x %x", &swconfig_id, &addr[0], &addr[1]);
+     if (ret > 3) {
+-        printk("param error > 3\n");
++        printk(KERN_ERR "param error > 3\n");
+     } else {
+         switch (swconfig_id)
+         {
+             case 0: // BCN_CFG_REQ
+                 if (ret != 2) {
+-                    printk("param error != 2\n");
++                    printk(KERN_ERR "param error != 2\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req_x2(priv, swconfig_id, addr, addr_out);
+-                    printk("BCN_CFG_REQ set_en=%d, get_en=%d\n", addr[0], addr_out[0]);
++                    printk(KERN_DEBUG "BCN_CFG_REQ set_en=%d, get_en=%d\n", addr[0], addr_out[0]);
+                 }
+             break;
+ 
+             case 1: // TEMP_COMP_SET_REQ
+                 if (ret != 3) {
+-                    printk("param error != 3\n");
++                    printk(KERN_ERR "param error != 3\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req_x2(priv, swconfig_id, addr, addr_out);
+-                    printk("TEMP_COMP_SET_REQ set_en=%d, tmr=%dms, get_st=%d\n",
++                    printk(KERN_DEBUG "TEMP_COMP_SET_REQ set_en=%d, tmr=%dms, get_st=%d\n",
+                         addr[0], addr[1], addr_out[0]);
+                 }
+             break;
+ 
+             case 2: // TEMP_COMP_GET_REQ
+                 if (ret != 1) {
+-                    printk("param error != 1\n");
++                    printk(KERN_ERR "param error != 1\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req_x2(priv, swconfig_id, addr, addr_out);
+-                    printk("TEMP_COMP_GET_REQ get_st=%d, degree=%d\n", addr_out[0], addr_out[1]);
++                    printk(KERN_DEBUG "TEMP_COMP_GET_REQ get_st=%d, degree=%d\n", addr_out[0], addr_out[1]);
+                 }
+             break;
+ 
+             case 3: // EXT_FLAGS_SET_REQ
+                 if (ret != 2) {
+-                    printk("param error != 2\n");
++                    printk(KERN_ERR "param error != 2\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req_x2(priv, swconfig_id, addr, addr_out);
+-                    printk("EXT_FLAGS_SET_REQ set ext_flags=0x%x, get ext_flags=0x%x\n",
++                    printk(KERN_DEBUG "EXT_FLAGS_SET_REQ set ext_flags=0x%x, get ext_flags=0x%x\n",
+                         addr[0], addr_out[0]);
+                 }
+             break;
+ 
+             case 4: // EXT_FLAGS_GET_REQ
+                 if (ret != 1) {
+-                    printk("param error != 1\n");
++                    printk(KERN_ERR "param error != 1\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req_x2(priv, swconfig_id, addr, addr_out);
+-                    printk("EXT_FLAGS_GET_REQ get ext_flags=0x%x\n", addr_out[0]);
++                    printk(KERN_DEBUG "EXT_FLAGS_GET_REQ get ext_flags=0x%x\n", addr_out[0]);
+                 }
+             break;
+ 
+             case 5: // EXT_FLAGS_MASK_SET_REQ
+                 if (ret != 3) {
+-                    printk("param error != 3\n");
++                    printk(KERN_ERR "param error != 3\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req_x2(priv, swconfig_id, addr, addr_out);
+-                    printk("EXT_FLAGS_MASK_SET_REQ set ext_flags mask=0x%x, val=0x%x, get ext_flags=0x%x\n",
++                    printk(KERN_DEBUG "EXT_FLAGS_MASK_SET_REQ set ext_flags mask=0x%x, val=0x%x, get ext_flags=0x%x\n",
+                         addr[0], addr[1], addr_out[0]);
+                 }
+             break;
+             case 6: // TWO_ANT_RSSI_GET_REQ
+                 ret = rwnx_send_vendor_swconfig_req_x2(priv, swconfig_id, addr, addr_out);
+-                printk("2 ant rssi=%x\n", addr_out[0]);
++                printk(KERN_DEBUG "2 ant rssi=%x\n", addr_out[0]);
+             break;
+ 
+             case 7: //FWLOG_REDIR_ENABLE_REQ:
+                 if (ret != 1) {
+-                    printk("param error != 1\n");
++                    printk(KERN_ERR "param error != 1\n");
+                 } else {
+                     ret = rwnx_send_vendor_swconfig_req_x2(priv, swconfig_id, addr, addr_out);
+-                    printk("FWLOG_REDIR_ENABLE_REQ switch: %d\n", addr_out[0]);
++                    printk(KERN_DEBUG "FWLOG_REDIR_ENABLE_REQ switch: %d\n", addr_out[0]);
+                 }
+             break;
+ 
+             default:
+-                printk("param error\n");
++                printk(KERN_ERR "param error\n");
+                 break;
+         }
+ 
+         if (ret) {
+-            printk("rwnx_send_vendor_swconfig_req fail: %x\n", ret);
++            printk(KERN_ERR "rwnx_send_vendor_swconfig_req fail: %x\n", ret);
+         }
+     }
+ 
+@@ -1698,7 +1698,7 @@
+     int agg_disable, agg_disable_rx, sta_idx;
+     size_t len = min_t(size_t, count, sizeof(buf) - 1);
+     int ret;
+-    printk("%s\n", __func__);
++    printk(KERN_DEBUG "%s\n", __func__);
+ 
+     if (copy_from_user(buf, user_buf, len)) {
+         return -EFAULT;
+@@ -1707,15 +1707,15 @@
+     buf[len] = '\0';
+     ret = sscanf(buf, "%d %d %d", &agg_disable, &agg_disable_rx, &sta_idx);
+     if ((ret > 3) || (ret < 2)) {
+-        printk("param error: cnt=%d\n", ret);
++        printk(KERN_ERR "param error: cnt=%d\n", ret);
+     } else {
+         if (ret < 3) {
+             sta_idx = RWNX_INVALID_STA;
+         }
+-        printk("disable_agg: T=%d, R=%d, staidx=%d\n", agg_disable, agg_disable_rx, sta_idx);
++        printk(KERN_DEBUG "disable_agg: T=%d, R=%d, staidx=%d\n", agg_disable, agg_disable_rx, sta_idx);
+         ret = rwnx_send_disable_agg_req(priv, (u8_l)agg_disable, (u8_l)agg_disable_rx, (u8_l)sta_idx);
+         if (ret) {
+-            printk("rwnx_send_disable_agg_req fail: %d\n", ret);
++            printk(KERN_ERR "rwnx_send_disable_agg_req fail: %d\n", ret);
+         }
+     }
+ 
+@@ -1735,7 +1735,7 @@
+     size_t len = min_t(size_t, count, sizeof(buf) - 1);
+     int ret;
+     int if_type = NL80211_IFTYPE_STATION;
+-    printk("%s\n", __func__);
++    printk(KERN_DEBUG "%s\n", __func__);
+ 
+     if (copy_from_user(buf, user_buf, len)) {
+         return -EFAULT;
+@@ -1750,7 +1750,7 @@
+         }
+     }
+     if ((ret > 3) || (ret < 1)) {
+-        printk("param error: cnt=%d\n", ret);
++        printk(KERN_ERR "param error: cnt=%d\n", ret);
+     } else if (vif) {
+         struct ieee80211_channel chan_entry = {0,};
+         struct ieee80211_channel *chan = &chan_entry;
+@@ -1761,7 +1761,7 @@
+                 chan_freq = 2412;
+             }
+         }
+-        printk("set_roc: start=%d, freq=%d\n", roc_start, chan_freq);
++        printk(KERN_DEBUG "set_roc: start=%d, freq=%d\n", roc_start, chan_freq);
+         if (roc_start) {
+             if (chan_freq <= 2484) {
+                 chan->band = NL80211_BAND_2GHZ;
+@@ -1772,14 +1772,14 @@
+             chan->max_power = 18;
+             ret = rwnx_send_roc(priv, vif, chan, duration, &roc_cfm);
+             if (ret) {
+-                printk("rwnx_send_roc fail: %d\n", ret);
++                printk(KERN_ERR "rwnx_send_roc fail: %d\n", ret);
+             } else {
+-                printk("roc_cfm: opcode=%x, st=%d, idx=%d\n", roc_cfm.op_code, roc_cfm.status, roc_cfm.chan_ctxt_index);
++                printk(KERN_DEBUG "roc_cfm: opcode=%x, st=%d, idx=%d\n", roc_cfm.op_code, roc_cfm.status, roc_cfm.chan_ctxt_index);
+             }
+         } else {
+             ret = rwnx_send_cancel_roc(priv);
+             if (ret) {
+-                printk("rwnx_send_cancel_roc fail: %d\n", ret);
++                printk(KERN_ERR "rwnx_send_cancel_roc fail: %d\n", ret);
+             }
+         }
+     }
+@@ -2026,7 +2026,7 @@
+             break;
+         }
+         default:
+-            printk("Don't have the formatmod");
++            printk(KERN_DEBUG "Don't have the formatmod");
+     }
+ }
+ 
+@@ -2204,10 +2204,10 @@
+     buf[len] = '\0';
+     //sscanf(buf, "%i\n", &fixed_rate_idx);
+ 	sscanf(buf, "%u %u %u %u %u",&formatmod, &mcs, &nss, &bwTx, &gi);
+-	printk("%u %u %u %u %u\n",formatmod, mcs, nss, bwTx, gi);
++	printk(KERN_DEBUG "%u %u %u %u %u\n",formatmod, mcs, nss, bwTx, gi);
+ 
+     if((formatmod > 6) || (mcs > 11) || (nss > 8) || (bwTx > 6) || (gi > 3)){
+-        printk("error parameter");
++        printk(KERN_ERR "error parameter");
+         return len;
+     }
+ 
+@@ -2223,7 +2223,7 @@
+         idx_to_rate_cfg1(formatmod, mcs, nss, bwTx, gi, &rate_config, NULL);
+     }
+ 
+-	printk("formatModTx=%u mcsIndexTx=%u bwTx=%u giAndPreTypeTx=%u\n",r_cfg->formatModTx,r_cfg->mcsIndexTx,r_cfg->bwTx,r_cfg->giAndPreTypeTx);
++	printk(KERN_DEBUG "formatModTx=%u mcsIndexTx=%u bwTx=%u giAndPreTypeTx=%u\n",r_cfg->formatModTx,r_cfg->mcsIndexTx,r_cfg->bwTx,r_cfg->giAndPreTypeTx);
+ 	// Forward the request to the LMAC
+     if ((error = rwnx_send_me_rc_set_rate(priv, sta->sta_idx,
+                                           (u16)rate_config.value)) != 0)
+@@ -2231,7 +2231,7 @@
+         return error;
+     }
+ 
+-	printk("send success \n");
++	printk(KERN_DEBUG "send success \n");
+     priv->debugfs.rc_config[sta->sta_idx] = (int)rate_config.value;
+     return len;
+ 
+diff -ruN a/aic8800_fdrv/rwnx_events.h b/aic8800_fdrv/rwnx_events.h
+--- a/aic8800_fdrv/rwnx_events.h	2026-10-19 08:52:59
++++ b/aic8800_fdrv/rwnx_events.h	2026-10-19 10:06:20
+@@ -209,7 +209,7 @@
+ 		__entry->freq = freq;
+ 		__entry->duration = duration;
+ 				   ),
+-	TP_printk("f=%d vif=%d dur=%d",
++	TP_printk(KERN_DEBUG "f=%d vif=%d dur=%d",
+ 			__entry->freq, __entry->vif_idx, __entry->duration)
+ );
+ 
+@@ -223,7 +223,7 @@
+ 	TP_fast_assign(
+ 		__entry->vif_idx = vif_idx;
+ 				   ),
+-	TP_printk("vif=%d", __entry->vif_idx)
++	TP_printk(KERN_DEBUG "vif=%d", __entry->vif_idx)
+ );
+ 
+ TRACE_EVENT(
+@@ -236,7 +236,7 @@
+ 	TP_fast_assign(
+ 		__entry->vif_idx = vif_idx;
+ 				   ),
+-	TP_printk("vif=%d", __entry->vif_idx)
++	TP_printk(KERN_DEBUG "vif=%d", __entry->vif_idx)
+ );
+ 
+ TRACE_EVENT(
+@@ -249,7 +249,7 @@
+ 	TP_fast_assign(
+ 		__entry->vif_idx = vif_idx;
+ 				   ),
+-	TP_printk("vif=%d", __entry->vif_idx)
++	TP_printk(KERN_DEBUG "vif=%d", __entry->vif_idx)
+ );
+ 
+ DECLARE_EVENT_CLASS(
+@@ -275,7 +275,7 @@
+ 		__entry->action_p2p = *((u8 *)&mgmt->u.action.category
+ 								 + MGMT_ACTION_OUI_SUBTYPE_OFFSET);
+ 				   ),
+-	TP_printk("f=%d vif=%d sta=%d -> %s",
++	TP_printk(KERN_DEBUG "f=%d vif=%d sta=%d -> %s",
+ 			__entry->freq, __entry->vif_idx, __entry->sta_idx,
+ 			  __print_mgmt_info(__entry->frame_control, __entry->action_cat,
+ 								__entry->action_type, __entry->action_p2p))
+@@ -303,7 +303,7 @@
+ 		__entry->sta_idx = sta_idx;
+ 		__entry->acked = acked;
+ 				   ),
+-	TP_printk("vif=%d sta=%d ack=%d",
++	TP_printk(KERN_DEBUG "vif=%d sta=%d ack=%d",
+ 			__entry->vif_idx, __entry->sta_idx, __entry->acked)
+ );
+ #endif /* CONFIG_RWNX_FULLMAC */
+@@ -494,7 +494,7 @@
+ 		__entry->pkt_ready = pkt_ready_up;
+ 		__entry->skb = skb;
+ 				   ),
+-	TP_printk("%s pkt_ready_up=%d skb=%p", __print_txq(__entry->txq_idx),
++	TP_printk(KERN_DEBUG "%s pkt_ready_up=%d skb=%p", __print_txq(__entry->txq_idx),
+ 			  __entry->pkt_ready, __entry->skb)
+ );
+ 
+@@ -510,7 +510,7 @@
+ 	TP_fast_assign(
+ 		__entry->hwq_idx = hwq_idx;
+ 				   ),
+-	TP_printk("%s", __print_hwq(__entry->hwq_idx))
++	TP_printk(KERN_DEBUG "%s", __print_hwq(__entry->hwq_idx))
+ );
+ 
+ DEFINE_EVENT(hwq_template, hwq_flowctrl_stop,
+@@ -532,7 +532,7 @@
+ 	TP_fast_assign(
+ 		__entry->txq_idx = txq->idx;
+ 				   ),
+-	TP_printk("%s", __print_txq(__entry->txq_idx))
++	TP_printk(KERN_DEBUG "%s", __print_txq(__entry->txq_idx))
+ );
+ 
+ DEFINE_EVENT(txq_template, txq_add_to_hw,
+@@ -582,11 +582,11 @@
+ 				   ),
+ 
+ 	#ifdef CONFIG_RWNX_FULLMAC
+-	TP_printk("%s txq_credits=%d, len=%d, retry_len=%d, push_limit=%d",
++	TP_printk(KERN_DEBUG "%s txq_credits=%d, len=%d, retry_len=%d, push_limit=%d",
+ 			  __print_txq(__entry->txq_idx), __entry->credit,
+ 			  __entry->len, __entry->len_retry, __entry->limit)
+ 	#else
+-	TP_printk("%s txq_credits=%d, len=%d, retry_len=%d",
++	TP_printk(KERN_DEBUG "%s txq_credits=%d, len=%d, retry_len=%d",
+ 			  __print_txq(__entry->txq_idx), __entry->credit,
+ 			  __entry->len, __entry->len_retry)
+ 	#endif /* CONFIG_RWNX_FULLMAC*/
+@@ -606,7 +606,7 @@
+ 		__entry->reason = reason;
+ 		__entry->status = txq->status;
+ 				   ),
+-	TP_printk("%s reason=%s status=%s",
++	TP_printk(KERN_DEBUG "%s reason=%s status=%s",
+ 			  __print_txq(__entry->txq_idx),
+ 			  __print_symbolic(__entry->reason,
+ 							   {RWNX_TXQ_STOP_FULL, "FULL"},
+@@ -688,7 +688,7 @@
+ 				   ),
+ 
+ #ifdef CONFIG_RWNX_FULLMAC
+-	TP_printk("%s skb=%p (len=%d) hw_queue=%s cred_txq=%d cred_hwq=%d %s flag=%s %s%s%s",
++	TP_printk(KERN_DEBUG "%s skb=%p (len=%d) hw_queue=%s cred_txq=%d cred_hwq=%d %s flag=%s %s%s%s",
+ 			  __print_txq(__entry->tx_queue), __entry->skb, __entry->len,
+ 			  __print_hwq(__entry->hw_queue),
+ 			  __entry->txq_cred, __entry->hwq_cred,
+@@ -709,7 +709,7 @@
+ 			   (__entry->push_flag & RWNX_PUSH_RETRY)) ? "(SW_RETRY)" : "",
+ 			  __print_amsdu(__entry->pkt_cnt))
+ #else
+-	TP_printk("%s skb=%p (len=%d) hw_queue=%s cred_txq=%d cred_hwq=%d %s flag=%x (%s) sn=%d %s",
++	TP_printk(KERN_DEBUG "%s skb=%p (len=%d) hw_queue=%s cred_txq=%d cred_hwq=%d %s flag=%x (%s) sn=%d %s",
+ 			  __print_txq(__entry->tx_queue), __entry->skb, __entry->len,
+ 			  __print_hwq(__entry->hw_queue), __entry->txq_cred, __entry->hwq_cred,
+ 			  __print_mu_info(__entry->mu_info),
+@@ -743,7 +743,7 @@
+ 		__entry->retry = retry;
+ 				   ),
+ 
+-	TP_printk("%s skb=%p retry=%d txq_credits=%d queue_len=%d (retry = %d)",
++	TP_printk(KERN_DEBUG "%s skb=%p retry=%d txq_credits=%d queue_len=%d (retry = %d)",
+ 			  __print_txq(__entry->txq_idx), __entry->skb, __entry->retry,
+ 			  __entry->credit, __entry->q_len, __entry->q_len_retry)
+ );
+@@ -762,7 +762,7 @@
+ 		__entry->q_len = txq->nb_ready_mac80211;
+ 				   ),
+ 
+-	TP_printk("%s mac80211_queue_len=%d", __print_txq(__entry->txq_idx), __entry->q_len)
++	TP_printk(KERN_DEBUG "%s mac80211_queue_len=%d", __print_txq(__entry->txq_idx), __entry->q_len)
+ );
+ 
+ TRACE_EVENT(
+@@ -778,7 +778,7 @@
+ 		__entry->nb_drop = nb_drop;
+ 				   ),
+ 
+-	TP_printk("%s %u pkt have been dropped by codel in mac80211 txq",
++	TP_printk(KERN_DEBUG "%s %u pkt have been dropped by codel in mac80211 txq",
+ 			  __print_txq(__entry->txq_idx), __entry->nb_drop)
+ );
+ 
+@@ -795,7 +795,7 @@
+ 	TP_fast_assign(
+ 		__entry->idx = idx;
+ 				   ),
+-	TP_printk("idx=%d", __entry->idx)
++	TP_printk(KERN_DEBUG "idx=%d", __entry->idx)
+ );
+ 
+ 
+@@ -818,7 +818,7 @@
+ 	TP_fast_assign(
+ 		__entry->hwq = hwq->id;
+ 				   ),
+-	TP_printk("hw_queue=%s hw_credits=%s",
++	TP_printk(KERN_DEBUG "hw_queue=%s hw_credits=%s",
+ 			  __print_hwq(__entry->hwq), __print_hwq_cred(__entry->credits))
+ );
+ 
+@@ -832,7 +832,7 @@
+ 	TP_fast_assign(
+ 		__entry->idx = idx;
+ 				   ),
+-	TP_printk("%s", __print_sta(__entry->idx))
++	TP_printk(KERN_DEBUG "%s", __print_sta(__entry->idx))
+ );
+ 
+ DEFINE_EVENT(sta_idx_template, txq_sta_start,
+@@ -896,7 +896,7 @@
+ #endif /* CONFIG_RWNX_FULLMAC */
+ 				   ),
+ 
+-	TP_printk("%s skb=%p hw_queue=%s, hw_credits=%s, txq_credits=%d (+%d)"
++	TP_printk(KERN_DEBUG "%s skb=%p hw_queue=%s, hw_credits=%s, txq_credits=%d (+%d)"
+ #ifdef CONFIG_RWNX_FULLMAC
+ 			  " sn=%u ampdu=%d"
+ #ifdef CONFIG_RWNX_SPLIT_TX_BUF
+@@ -935,7 +935,7 @@
+ 		__entry->sw_credit_up = cred_up;
+ 				   ),
+ 
+-	TP_printk("%s txq_credits=%d (%+d)", __print_txq(__entry->txq_idx),
++	TP_printk(KERN_DEBUG "%s txq_credits=%d (%+d)", __print_txq(__entry->txq_idx),
+ 			  __entry->sw_credit, __entry->sw_credit_up)
+ )
+ 
+@@ -960,7 +960,7 @@
+ 		__entry->sp_uapsd = sta->ps.sp_cnt[UAPSD_ID];
+ 				   ),
+ 
+-	TP_printk("%s [PS] ready=%d sp=%d [UAPSD] ready=%d sp=%d",
++	TP_printk(KERN_DEBUG "%s [PS] ready=%d sp=%d [UAPSD] ready=%d sp=%d",
+ 			  __print_sta(__entry->idx), __entry->ready_ps, __entry->sp_ps,
+ 			  __entry->ready_uapsd, __entry->sp_uapsd)
+ );
+@@ -995,7 +995,7 @@
+ 		__entry->uapsd = uapsd;
+ 				   ),
+ 
+-	TP_printk("%s %s%s traffic available ", __print_sta(__entry->sta_idx),
++	TP_printk(KERN_DEBUG "%s %s%s traffic available ", __print_sta(__entry->sta_idx),
+ 			  __entry->traffic ? "" : "no more ",
+ 			  __entry->uapsd ? "U-APSD" : "legacy PS")
+ );
+@@ -1019,7 +1019,7 @@
+ 		__entry->sp = sta->ps.sp_cnt[ps_id];
+ 				   ),
+ 
+-	TP_printk("%s %s traffic request %d pkt (ready=%d, sp=%d)",
++	TP_printk(KERN_DEBUG "%s %s traffic request %d pkt (ready=%d, sp=%d)",
+ 			  __print_sta(__entry->idx),
+ 			  __entry->ps_id == UAPSD_ID ? "U-APSD" : "legacy PS",
+ 			  __entry->pkt_req, __entry->ready, __entry->sp)
+@@ -1044,7 +1044,7 @@
+ 		__entry->txq_idx = sw_txhdr->txq->idx;
+ 				   ),
+ 
+-	TP_printk("%s skb=%p %s nb_subframe=%d, len=%u",
++	TP_printk(KERN_DEBUG "%s skb=%p %s nb_subframe=%d, len=%u",
+ 			  __print_txq(__entry->txq_idx), __entry->skb,
+ 			  (__entry->nb == 2) ? "Start new AMSDU" : "Add subframe",
+ 			  __entry->nb, __entry->len)
+@@ -1077,7 +1077,7 @@
+ 		__entry->group_id = group->group_id;
+ 				   ),
+ 
+-	TP_printk("Group-id = %d, Users = %s",
++	TP_printk(KERN_DEBUG "Group-id = %d, Users = %s",
+ 			  __entry->group_id,
+ 			  __print_mu_group(__entry->nb_user, __entry->users))
+ );
+@@ -1093,7 +1093,7 @@
+ 		__entry->group_id = group_id;
+ 				   ),
+ 
+-	TP_printk("Group-id = %d", __entry->group_id)
++	TP_printk(KERN_DEBUG "Group-id = %d", __entry->group_id)
+ );
+ 
+ TRACE_EVENT(
+@@ -1109,7 +1109,7 @@
+ 		__entry->group_id = group_id;
+ 				   ),
+ 
+-	TP_printk("[Sta %d] Group-id = %d", __entry->sta_idx, __entry->group_id)
++	TP_printk(KERN_DEBUG "[Sta %d] Group-id = %d", __entry->sta_idx, __entry->group_id)
+ );
+ 
+ TRACE_EVENT(
+@@ -1129,7 +1129,7 @@
+ 		__entry->pos = pos;
+ 				   ),
+ 
+-	TP_printk("%s: group=%d pos=%d", __print_txq(__entry->txq_idx),
++	TP_printk(KERN_DEBUG "%s: group=%d pos=%d", __print_txq(__entry->txq_idx),
+ 			  __entry->group_id, __entry->pos)
+ );
+ 
+@@ -1159,7 +1159,7 @@
+ 			__entry->next_hop_sta = 0xff;
+ 				   ),
+ 
+-	TP_printk("Mpath(%d): target=%pM next_hop=STA-%d",
++	TP_printk(KERN_DEBUG "Mpath(%d): target=%pM next_hop=STA-%d",
+ 			  __entry->idx, __entry->tgt_mac, __entry->next_hop_sta)
+ );
+ 
+@@ -1200,7 +1200,7 @@
+ 		__entry->chain = chain;
+ 				   ),
+ 
+-	TP_printk("%s: PRI=%.5d LEN=%.3d FOM=%.2d%% freq=%dMHz ",
++	TP_printk(KERN_DEBUG "%s: PRI=%.5d LEN=%.3d FOM=%.2d%% freq=%dMHz ",
+ 			  __print_symbolic(__entry->chain,
+ 							   {RWNX_RADAR_RIU, "RIU"},
+ 							   {RWNX_RADAR_FCU, "FCU"}),
+@@ -1225,7 +1225,7 @@
+ 		__entry->type = type;
+ 		__entry->pri = pri;
+ 				   ),
+-	TP_printk("%s: region=%s type=%d freq=%dMHz (pri=%dus)",
++	TP_printk(KERN_DEBUG "%s: region=%s type=%d freq=%dMHz (pri=%dus)",
+ 			  __print_symbolic(__entry->chain,
+ 							   {RWNX_RADAR_RIU, "RIU"},
+ 							   {RWNX_RADAR_FCU, "FCU"}),
+@@ -1247,7 +1247,7 @@
+ 	TP_fast_assign(
+ 		__entry->region = region;
+ 				   ),
+-	TP_printk("region=%s",
++	TP_printk(KERN_DEBUG "region=%s",
+ 			  __print_symbolic(__entry->region,
+ 							   {NL80211_DFS_UNSET, "UNSET"},
+ 							   {NL80211_DFS_FCC, "FCC"},
+@@ -1269,7 +1269,7 @@
+ 		__entry->enable = enable;
+ 		__entry->region = region;
+ 				   ),
+-	TP_printk("%s: %s radar detection %s",
++	TP_printk(KERN_DEBUG "%s: %s radar detection %s",
+ 			   __print_symbolic(__entry->chain,
+ 							   {RWNX_RADAR_RIU, "RIU"},
+ 							   {RWNX_RADAR_FCU, "FCU"}),
+@@ -1302,7 +1302,7 @@
+ 		__entry->id  = id;
+ 				   ),
+ 
+-	TP_printk("%s (%d - %d)", RWNX_ID2STR(__entry->id),
++	TP_printk(KERN_DEBUG "%s (%d - %d)", RWNX_ID2STR(__entry->id),
+ 			  MSG_T(__entry->id), MSG_I(__entry->id))
+ );
+ 
+diff -ruN a/aic8800_fdrv/rwnx_main.c b/aic8800_fdrv/rwnx_main.c
+--- a/aic8800_fdrv/rwnx_main.c	2026-10-19 09:58:48
++++ b/aic8800_fdrv/rwnx_main.c	2026-10-19 10:06:20
+@@ -927,7 +927,7 @@
+ 		return;
+ 	}
+ 
+-	//printk("%s\n", __func__);
++	//printk(KERN_DEBUG "%s\n", __func__);
+ 	aicwf_nl_send_intf_rpt_msg(rwnx_vif);
+ 	aicwf_nl_send_time_tick_msg(rwnx_vif);
+ 	aicwf_band_steering_expire(rwnx_vif);
+@@ -1153,7 +1153,7 @@
+ 		 *     p2p value not used in FMAC configuration, iftype is sufficient */
+ 		error = rwnx_send_add_if (rwnx_hw, rwnx_vif->wdev.address, RWNX_VIF_TYPE(rwnx_vif), false, &add_if_cfm);
+ 		if (error) {
+-			printk("add if fail\n");
++			printk(KERN_ERR "add if fail\n");
+ 			return error;
+ 		}
+ 
+@@ -1279,7 +1279,7 @@
+ 		ret = rwnx_send_scanu_cancel_req(rwnx_hw, NULL);
+ 		mdelay(35);//make sure firmware take affect
+ 		if (ret) {
+-			printk("scanu_cancel fail\n");
++			printk(KERN_ERR "scanu_cancel fail\n");
+ 			return ret;
+ 		}
+ 	}
+@@ -1418,7 +1418,7 @@
+ 	///TODO: add ioctl command handler later
+ 	switch (cmd) {
+ 	case IOCTL_HOSTAPD:
+-		printk("IOCTL_HOSTAPD\n");
++		printk(KERN_DEBUG "IOCTL_HOSTAPD\n");
+ 		break;
+ 	case IOCTL_WPAS:
+ 		AICWFDBG(LOGINFO, "IOCTL_WPAS\n");
+@@ -1828,7 +1828,7 @@
+ 	int vif_idx = -1;
+ 	int i;
+ 
+-	printk("rwnx_virtual_interface_add: %d, %s\n", type, name);
++	printk(KERN_DEBUG "rwnx_virtual_interface_add: %d, %s\n", type, name);
+ 
+ 	if (type == NL80211_IFTYPE_AP_VLAN) {
+ 		min_idx = NX_VIRT_DEV_MAX;
+@@ -1846,20 +1846,20 @@
+ 	}
+ 
+ 	if (vif_idx < 0) {
+-		printk("virtual_interface_add %s fail\n", name);
++		printk(KERN_ERR "virtual_interface_add %s fail\n", name);
+ 		return NULL;
+ 	}
+ 
+ 	vif = kzalloc(sizeof(struct rwnx_vif), GFP_KERNEL);
+ 	if (unlikely(!vif)) {
+-		printk("Could not allocate wireless device\n");
++		printk(KERN_DEBUG "Could not allocate wireless device\n");
+ 		return NULL;
+ 	}
+ 	wdev = &vif->wdev;
+ 	wdev->wiphy = rwnx_hw->wiphy;
+ 	wdev->iftype = type;
+ 
+-	printk("rwnx_virtual_interface_add, ifname=%s, wdev=%p, vif_idx=%d\n", name, wdev, vif_idx);
++	printk(KERN_DEBUG "rwnx_virtual_interface_add, ifname=%s, wdev=%p, vif_idx=%d\n", name, wdev, vif_idx);
+ 
+ 	#ifndef CONFIG_USE_P2P0
+ 	vif->is_p2p_vif = 1;
+@@ -1895,7 +1895,7 @@
+ 	memcpy(vif->wdev.address, rwnx_hw->wiphy->perm_addr, ETH_ALEN);
+ 	vif->wdev.address[0] |= 0x02;
+ 	vif->wdev.address[0] ^= (vif_idx << 2);
+-	printk("aicfdrv: p2p dev addr=%pM\n", vif->wdev.address);
++	printk(KERN_DEBUG "aicfdrv: p2p dev addr=%pM\n", vif->wdev.address);
+ 
+ 	return wdev;
+ }
+@@ -2044,7 +2044,7 @@
+ 	int ret;
+ 
+ 	RWNX_DBG(RWNX_FN_ENTRY_STR);
+-	printk("change_if: %d to %d, %d, %d", vif->wdev.iftype, type, NL80211_IFTYPE_P2P_CLIENT, NL80211_IFTYPE_STATION);
++	printk(KERN_DEBUG "change_if: %d to %d, %d, %d", vif->wdev.iftype, type, NL80211_IFTYPE_P2P_CLIENT, NL80211_IFTYPE_STATION);
+ 
+ 	if (vif->wdev.iftype == type) {
+ 		AICWFDBG(LOGINFO, "no need change iface, use_4addr=%d\n", params->use_4addr);
+@@ -2125,7 +2125,7 @@
+ #endif
+ 		ret = rwnx_send_scanu_cancel_req(vif->rwnx_hw, NULL);
+ 		if (ret) {
+-			printk("scanu_cancel fail\n");
++			printk(KERN_ERR "scanu_cancel fail\n");
+ 			return ret;
+ 		}
+ 		vif->rwnx_hw->scan_request = NULL;
+@@ -2138,22 +2138,22 @@
+ 	    }
+ 	    ret = rwnx_send_remove_if(vif->rwnx_hw, vif->vif_index, false);
+ 	    if (ret) {
+-		printk("remove_if fail\n");
++		printk(KERN_ERR "remove_if fail\n");
+ 		return ret;
+ 	    }
+ 	    vif->rwnx_hw->vif_table[vif->vif_index] = NULL;
+-	    printk("change_if from %d \n", vif->vif_index);
++	    printk(KERN_DEBUG "change_if from %d \n", vif->vif_index);
+ 	    ret = rwnx_send_add_if(vif->rwnx_hw, vif->wdev.address, RWNX_VIF_TYPE(vif), p2p, &add_if_cfm);
+ 	    if (ret) {
+-		printk("add if fail\n");
++		printk(KERN_ERR "add if fail\n");
+ 		return ret;
+ 	    }
+ 	    if (add_if_cfm.status != 0) {
+-		printk("add if status fail\n");
++		printk(KERN_ERR "add if status fail\n");
+ 		return -EIO;
+ 	    }
+ 
+-	    printk("change_if to %d \n", add_if_cfm.inst_nbr);
++	    printk(KERN_DEBUG "change_if to %d \n", add_if_cfm.inst_nbr);
+ 	    /* Save the index retrieved from LMAC */
+ 	    spin_lock_bh(&vif->rwnx_hw->cb_lock);
+ 	    vif->vif_index = add_if_cfm.inst_nbr;
+@@ -2181,7 +2181,7 @@
+ 	int ret = 0;
+ 
+ 	//do nothing
+-	printk("P2P interface started\n");
++	printk(KERN_DEBUG "P2P interface started\n");
+ 
+ 	return ret;
+ }
+@@ -2206,7 +2206,7 @@
+ 		rwnx_hw->scan_request = NULL;
+ 		ret = rwnx_send_scanu_cancel_req(rwnx_hw, NULL);
+ 		if (ret)
+-			printk("scanu_cancel fail\n");
++			printk(KERN_ERR "scanu_cancel fail\n");
+ 	}
+ 
+ 	if (rwnx_vif == rwnx_hw->p2p_dev_vif) {
+@@ -2228,7 +2228,7 @@
+ 
+ 	}
+ 
+-	printk("Exit. P2P interface stopped\n");
++	printk(KERN_DEBUG "Exit. P2P interface stopped\n");
+ 
+ 	return;
+ }
+@@ -2541,15 +2541,15 @@
+                             else
+                             sme->auth_type = NL80211_AUTHTYPE_SHARED_KEY;
+             }
+-            printk("auto: use sme->auth_type = %d\r\n", sme->auth_type);
++            printk(KERN_DEBUG "auto: use sme->auth_type = %d\r\n", sme->auth_type);
+             } else {
+                     if (rwnx_vif->wep_enabled && rwnx_vif->wep_auth_err && (sme->auth_type == rwnx_vif->last_auth_type)) {
+                             if(sme->auth_type == NL80211_AUTHTYPE_SHARED_KEY) {
+                                     sme->auth_type = NL80211_AUTHTYPE_OPEN_SYSTEM;
+-                                    printk("start connect, auth_type changed, shared --> open\n");
++                                    printk(KERN_DEBUG "start connect, auth_type changed, shared --> open\n");
+                             } else if(sme->auth_type == NL80211_AUTHTYPE_OPEN_SYSTEM) {
+                                     sme->auth_type = NL80211_AUTHTYPE_SHARED_KEY;
+-                                    printk("start connect, auth_type changed, open --> shared\n");
++                                    printk(KERN_DEBUG "start connect, auth_type changed, open --> shared\n");
+                             }
+                     }
+             }
+@@ -2963,7 +2963,7 @@
+     if (params)
+         mac = params->mac;
+ #endif
+-    printk("%s: %pM\n", __func__, mac);
++    printk(KERN_DEBUG "%s: %pM\n", __func__, mac);
+ 
+ 	do {
+ 		spin_lock_bh(&rwnx_hw->cb_lock);
+@@ -3015,11 +3015,11 @@
+ 			}
+ 			else if ((rwnx_vif->wdev.iftype == NL80211_IFTYPE_AP) || (rwnx_vif->wdev.iftype == NL80211_IFTYPE_P2P_GO)){
+ 				macaddr = cur->mac_addr;
+-				printk("deinit:macaddr:%x,%x,%x,%x,%x,%x\r\n", macaddr[0],macaddr[1],macaddr[2], \
++				printk(KERN_DEBUG "deinit:macaddr:%x,%x,%x,%x,%x,%x\r\n", macaddr[0],macaddr[1],macaddr[2], \
+ 									   macaddr[3],macaddr[4],macaddr[5]);
+ 				list_for_each_entry_safe(reord_info, reord_tmp,
+ 					&rx_priv->stas_reord_list, list) {
+-					printk("reord_mac:%x,%x,%x,%x,%x,%x\r\n", reord_info->mac_addr[0],reord_info->mac_addr[1],reord_info->mac_addr[2], \
++					printk(KERN_DEBUG "reord_mac:%x,%x,%x,%x,%x,%x\r\n", reord_info->mac_addr[0],reord_info->mac_addr[1],reord_info->mac_addr[2], \
+ 										   reord_info->mac_addr[3],reord_info->mac_addr[4],reord_info->mac_addr[5]);
+ 					if (!memcmp(reord_info->mac_addr, macaddr, 6)) {
+ 						reord_deinit_sta(rx_priv, reord_info);
+@@ -3088,7 +3088,7 @@
+         }
+     }
+ 
+-    printk("apm vif idx=%d, found=%d, mac addr=%pM\n", rwnx_hw->apm_vif_idx, found, mac);
++    printk(KERN_DEBUG "apm vif idx=%d, found=%d, mac addr=%pM\n", rwnx_hw->apm_vif_idx, found, mac);
+     if (!found || !rwnx_vif || (RWNX_VIF_TYPE(rwnx_vif) != NL80211_IFTYPE_AP && RWNX_VIF_TYPE(rwnx_vif) != NL80211_IFTYPE_P2P_GO))
+     {
+         return;
+@@ -3134,11 +3134,11 @@
+ 			BUG();//should be other function
+ 		} else if ((rwnx_vif->wdev.iftype == NL80211_IFTYPE_AP) || (rwnx_vif->wdev.iftype == NL80211_IFTYPE_P2P_GO)) {
+ 			macaddr = cur->mac_addr;
+-			printk("deinit:macaddr:%x,%x,%x,%x,%x,%x\r\n", macaddr[0], macaddr[1], macaddr[2], \
++			printk(KERN_DEBUG "deinit:macaddr:%x,%x,%x,%x,%x,%x\r\n", macaddr[0], macaddr[1], macaddr[2], \
+ 								   macaddr[3], macaddr[4], macaddr[5]);
+ 			list_for_each_entry_safe(reord_info, reord_tmp,
+ 				&rx_priv->stas_reord_list, list) {
+-				printk("reord_mac:%x,%x,%x,%x,%x,%x\r\n", reord_info->mac_addr[0], reord_info->mac_addr[1], reord_info->mac_addr[2], \
++				printk(KERN_DEBUG "reord_mac:%x,%x,%x,%x,%x,%x\r\n", reord_info->mac_addr[0], reord_info->mac_addr[1], reord_info->mac_addr[2], \
+ 									   reord_info->mac_addr[3], reord_info->mac_addr[4], reord_info->mac_addr[5]);
+ 				if (!memcmp(reord_info->mac_addr, macaddr, 6)) {
+ 					reord_deinit_sta(rx_priv, reord_info);
+@@ -3163,7 +3163,7 @@
+ 		rwnx_dbgfs_unregister_rc_stat(rwnx_hw, cur);
+ #endif
+ 	}else {
+-		printk("sta not found: %pM\n", mac);
++		printk(KERN_ERR "sta not found: %pM\n", mac);
+ 		return;
+ 	}
+ 
+@@ -3191,7 +3191,7 @@
+        }
+ 	   spin_unlock_bh(&rwnx_vif->rwnx_hw->cb_lock);
+ 
+-       printk("sta %pM found = %d\n", mac, found);
++       printk(KERN_DEBUG "sta %pM found = %d\n", mac, found);
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 17, 0)
+        if(found)
+                cfg80211_probe_status(rwnx_vif->ndev, mac, (u64)rwnx_vif->sta_probe.probe_id, 1, 0, false, GFP_ATOMIC);
+@@ -3890,12 +3890,12 @@
+ 	if (rwnx_hw->roc_elem) {
+ 		msleep(2);
+ 		if (rwnx_hw->roc_elem) {
+-			printk("remain_on_channel fail\n");
++			printk(KERN_ERR "remain_on_channel fail\n");
+ 			return -EBUSY;
+ 		}
+ 	}
+ 
+-	printk("remain:%d,%d,%d\n", rwnx_vif->vif_index, rwnx_vif->is_p2p_vif, rwnx_hw->is_p2p_alive);
++	printk(KERN_DEBUG "remain:%d,%d,%d\n", rwnx_vif->vif_index, rwnx_vif->is_p2p_vif, rwnx_hw->is_p2p_alive);
+ #ifdef CONFIG_USE_P2P0
+ 	if (rwnx_vif->is_p2p_vif) {
+ #else
+@@ -4193,7 +4193,7 @@
+ 
+ 	/* Otherwise ROC is needed */
+ 	if (!channel) {
+-		printk("mgmt_tx fail since channel\n");
++		printk(KERN_ERR "mgmt_tx fail since channel\n");
+ 		return -EINVAL;
+ 	}
+ 
+@@ -4205,20 +4205,20 @@
+ 		/* Check if RoC channel is the same than the required one */
+ 		if ((rwnx_hw->roc_elem->chan->center_freq != channel->center_freq)
+ 			|| (rwnx_vif->vif_index != rwnx_roc_vif->vif_index)) {
+-			printk("mgmt rx chan invalid: %d, %d", rwnx_hw->roc_elem->chan->center_freq, channel->center_freq);
++			printk(KERN_ERR "mgmt rx chan invalid: %d, %d", rwnx_hw->roc_elem->chan->center_freq, channel->center_freq);
+ 			return -EINVAL;
+ 		}
+ 	} else {
+ 		u64 cookie;
+ 		int error;
+ 
+-		printk("mgmt rx remain on chan\n");
++		printk(KERN_DEBUG "mgmt rx remain on chan\n");
+ 
+ 		/* Start a ROC procedure for 30ms */
+ 		error = rwnx_cfg80211_remain_on_channel_(wiphy, wdev, channel,
+ 												30, &cookie, true);
+ 		if (error) {
+-			printk("mgmt rx chan err\n");
++			printk(KERN_ERR "mgmt rx chan err\n");
+ 			return error;
+ 		}
+ 		/* Need to keep in mind that RoC has been launched internally in order to
+@@ -4289,7 +4289,7 @@
+ 							struct net_device *dev,
+ 							struct cfg80211_update_ft_ies_params *ftie)
+ {
+-	printk("%s\n", __func__);
++	printk(KERN_DEBUG "%s\n", __func__);
+ 	return 0;
+ }
+ 
+@@ -4466,13 +4466,13 @@
+ 	if ((action_code == WLAN_TDLS_SETUP_REQUEST) &&
+ 		(rwnx_vif->sta.tdls_sta) &&
+ 		(rwnx_vif->tdls_status == TDLS_LINK_ACTIVE)) {
+-		printk("%s: only one TDLS link is supported!\n", __func__);
++		printk(KERN_DEBUG "%s: only one TDLS link is supported!\n", __func__);
+ 		return -ENOTSUPP;
+ 	}
+ 
+ 	if ((action_code == WLAN_TDLS_DISCOVERY_REQUEST) &&
+ 		(rwnx_hw->mod_params->ps_on)) {
+-		printk("%s: discovery request is not supported when "
++		printk(KERN_DEBUG "%s: discovery request is not supported when "
+ 				"power-save is enabled!\n", __func__);
+ 		return -ENOTSUPP;
+ 	}
+@@ -4483,7 +4483,7 @@
+ 		if ((status_code == 0) &&
+ 			(rwnx_vif->sta.tdls_sta) &&
+ 			(rwnx_vif->tdls_status == TDLS_LINK_ACTIVE)) {
+-			printk("%s: only one TDLS link is supported!\n", __func__);
++			printk(KERN_DEBUG "%s: only one TDLS link is supported!\n", __func__);
+ 			status_code = WLAN_STATUS_REQUEST_DECLINED;
+ 		}
+ 		/* fall-through */
+@@ -4497,7 +4497,7 @@
+ 		break;
+ 
+ 	default:
+-		printk("%s: Unknown TDLS mgmt/action frame %pM\n",
++		printk(KERN_DEBUG "%s: Unknown TDLS mgmt/action frame %pM\n",
+ 				__func__, peer);
+ 		ret = -EOPNOTSUPP;
+ 		break;
+@@ -4537,7 +4537,7 @@
+ 		return 0;
+ 
+ 	if (!rwnx_vif->sta.tdls_sta) {
+-		printk("%s: TDLS station %pM does not exist\n", __func__, peer);
++		printk(KERN_DEBUG "%s: TDLS station %pM does not exist\n", __func__, peer);
+ 		return -ENOLINK;
+ 	}
+ 
+@@ -4597,12 +4597,12 @@
+ 	int error;
+ 
+ 	if ((!rwnx_sta) || (memcmp(addr, rwnx_sta->mac_addr, ETH_ALEN))) {
+-		printk("%s: TDLS station %pM doesn't exist\n", __func__, addr);
++		printk(KERN_DEBUG "%s: TDLS station %pM doesn't exist\n", __func__, addr);
+ 		return -ENOLINK;
+ 	}
+ 
+ 	if (!rwnx_sta->tdls.chsw_allowed) {
+-		printk("%s: TDLS station %pM does not support TDLS channel switch\n", __func__, addr);
++		printk(KERN_DEBUG "%s: TDLS station %pM does not support TDLS channel switch\n", __func__, addr);
+ 		return -ENOTSUPP;
+ 	}
+ 
+@@ -4616,7 +4616,7 @@
+ 		rwnx_sta->tdls.chsw_en = true;
+ 		return 0;
+ 	} else {
+-		printk("%s: TDLS channel switch already enabled and only one is supported\n", __func__);
++		printk(KERN_DEBUG "%s: TDLS channel switch already enabled and only one is supported\n", __func__);
+ 		return -EALREADY;
+ 	}
+ }
+@@ -4801,7 +4801,7 @@
+ 		(s8)cfm.rssi);
+ #endif
+ 
+-	//printk("chan  time=%d, busy=%d, tx succ=%d, tx_fail=%d\n", cfm.chan_busy_time, cfm.chan_time, cfm.ack_succ_stat, cfm.ack_fail_stat);
++	//printk(KERN_ERR "chan  time=%d, busy=%d, tx succ=%d, tx_fail=%d\n", cfm.chan_busy_time, cfm.chan_time, cfm.ack_succ_stat, cfm.ack_fail_stat);
+     stats->last_chan_busy_time = cfm.chan_busy_time;
+     stats->last_chan_time = cfm.chan_time;
+     stats->tx_ack_succ_stat = cfm.ack_succ_stat;
+@@ -4840,7 +4840,7 @@
+ 		sinfo->txrate.mcs = rate_info->mcsIndexTx & 0xF;
+         sinfo->txrate.nss = ((rate_info->mcsIndexTx >> 4) & 0x7) + 1;
+         tx_phyrate_local = vht_mcs_map_to_rate[sinfo->txrate.nss - 1][rate_info->giAndPreTypeTx][rate_info->bwTx][sinfo->txrate.mcs];
+-        //printk("phyrate: %d,%d,%d,%d\n", sinfo->txrate.nss - 1, rate_info->giAndPreTypeTx, rate_info->bwTx, sinfo->txrate.mcs);
++        //printk(KERN_DEBUG "phyrate: %d,%d,%d,%d\n", sinfo->txrate.nss - 1, rate_info->giAndPreTypeTx, rate_info->bwTx, sinfo->txrate.mcs);
+         phymode_local = PHYMODE_AC;
+ 		break;
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
+@@ -4852,7 +4852,7 @@
+         sinfo->txrate.nss = ((rate_info->mcsIndexTx >> 4) & 0x7) + 1;
+         tx_phyrate_local = he_mcs_map_to_rate[sinfo->txrate.nss - 1][rate_info->giAndPreTypeTx][rate_info->bwTx][sinfo->txrate.mcs];
+         phymode_local = PHYMODE_AX;
+-        //printk("phyrate: %d,%d,%d,%d\n", sinfo->txrate.nss - 1, rate_info->giAndPreTypeTx, rate_info->bwTx, sinfo->txrate.mcs);
++        //printk(KERN_DEBUG "phyrate: %d,%d,%d,%d\n", sinfo->txrate.nss - 1, rate_info->giAndPreTypeTx, rate_info->bwTx, sinfo->txrate.mcs);
+ 		break;
+ #else
+ 	case FORMATMOD_HE_MU:
+@@ -4970,7 +4970,7 @@
+ 		sinfo->rxrate.mcs = rx_vect1->vht.mcs;
+         sinfo->rxrate.nss = rx_vect1->vht.nss + 1;
+         rx_phyrate_local = vht_mcs_map_to_rate[rx_vect1->vht.nss][rx_vect1->vht.short_gi][rx_vect1->ch_bw][sinfo->rxrate.mcs];
+-        //printk("rx:%d,%d,%d,%d\n", rx_vect1->vht.nss, rx_vect1->vht.short_gi, rx_vect1->ch_bw, sinfo->rxrate.mcs);
++        //printk(KERN_DEBUG "rx:%d,%d,%d,%d\n", rx_vect1->vht.nss, rx_vect1->vht.short_gi, rx_vect1->ch_bw, sinfo->rxrate.mcs);
+ 		break;
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
+ 	case FORMATMOD_HE_MU:
+@@ -5714,7 +5714,7 @@
+ 	ktime_t now;
+ 	enum nl80211_reg_initiator initiator = request->initiator;
+ 
+-	printk("%s Enter\r\n", __func__);
++	printk(KERN_DEBUG "%s Enter\r\n", __func__);
+ 
+ 	delta_min = 100;
+ 	now = ktime_get();
+@@ -6559,7 +6559,7 @@
+ 	wiphy_unregister(rwnx_hw->wiphy);
+ err_register_wiphy:
+ err_lmac_reqs:
+-	printk("err_lmac_reqs\n");
++	printk(KERN_ERR "err_lmac_reqs\n");
+ 	rwnx_platform_off(rwnx_hw, NULL);
+ //err_platon:
+ //err_config:
+diff -ruN a/aic8800_fdrv/rwnx_mod_params.c b/aic8800_fdrv/rwnx_mod_params.c
+--- a/aic8800_fdrv/rwnx_mod_params.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/rwnx_mod_params.c	2026-10-19 10:06:20
+@@ -332,7 +332,7 @@
+ 	country_code[0] = reg_regdb[idx]->alpha2[0];
+ 	country_code[1] = reg_regdb[idx]->alpha2[1];
+ 
+-	printk("%s set ccode:%s \r\n", __func__, country_code);
++	printk(KERN_DEBUG "%s set ccode:%s \r\n", __func__, country_code);
+ 
+ 	rwnx_get_countrycode_channels(wiphy, reg_regdb[idx]);
+ 
+@@ -804,7 +804,7 @@
+ 		}
+ 
+ 			rwnx_hw->vht_cap_2G.cap |= IEEE80211_VHT_CAP_MAX_A_MPDU_LENGTH_EXPONENT_MASK;
+-		printk("%s, vht_capa_info=0x%x\n", __func__, rwnx_hw->vht_cap_2G.cap);
++		printk(KERN_DEBUG "%s, vht_capa_info=0x%x\n", __func__, rwnx_hw->vht_cap_2G.cap);
+ #ifdef USE_5G
+ 	if (rwnx_hw->band_5g_support) {
+ 	    rwnx_hw->vht_cap_5G.vht_supported = true;
+diff -ruN a/aic8800_fdrv/rwnx_msg_rx.c b/aic8800_fdrv/rwnx_msg_rx.c
+--- a/aic8800_fdrv/rwnx_msg_rx.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/rwnx_msg_rx.c	2026-10-19 10:06:20
+@@ -134,7 +134,7 @@
+ 			/* Keep in mind that we have switched on the channel */
+ 			roc_elem->on_chan = true;
+ 		} else {
+-			printk("roc_elem == null\n");
++			printk(KERN_DEBUG "roc_elem == null\n");
+ 		}
+ 		// Enable traffic on OFF channel queue
+ 		rwnx_txq_offchan_start(rwnx_hw);
+@@ -385,10 +385,10 @@
+        int i;
+ 
+     //RWNX_DBG(RWNX_FN_ENTRY_STR);
+-    //printk("%s\n", __func__);
++    //printk(KERN_DEBUG "%s\n", __func__);
+ 
+     if(pulses->cnt == 0) {
+-               printk("cnt error\n");
++               printk(KERN_ERR "cnt error\n");
+                return -1;
+     }
+ 
+@@ -400,7 +400,7 @@
+                        p->index = (p->index + 1)%RWNX_RADAR_PULSE_MAX;
+                        if(p->count < RWNX_RADAR_PULSE_MAX)
+                                p->count++;
+-                       //printk("pulse=%x\n", pulses->pulse[i]);
++                       //printk(KERN_DEBUG "pulse=%x\n", pulses->pulse[i]);
+                }
+ 
+                if(!work_pending(&rwnx_hw->radar.detection_work))
+@@ -439,38 +439,38 @@
+     memcpy(msp, &ind->info[36+sizeof(struct fault_ctxt)], 64*4);
+     memcpy(regs, &ind->info[36+sizeof(struct fault_ctxt)+64*4], 12*4);
+ 
+-    printk("fw_panic: len=%d\n", ind->len);
+-    printk("firmware: %s\n", version);
++    printk(KERN_DEBUG "fw_panic: len=%d\n", ind->len);
++    printk(KERN_DEBUG "firmware: %s\n", version);
+ 
+     for(i=0; i<13; i++)
+-        printk("REG %d = [%x]\n", i, fault.reg_i[i]);
+-    printk("SP = [%x]\n", fault.SP);
+-    printk("LR = [%x]\n", fault.LR);
+-    printk("PC = [%x]\n", fault.PC);
+-    printk("PSP = [%x]\n", fault.PSP);
+-    printk("xPSR = [%x]\n", fault.xPSR);
+-    printk("EXC_RETURN = [%x]\n", fault.EXC_RETURN);
+-    printk("CONTROL = [%x]\n", fault.CONTROL);
++        printk(KERN_DEBUG "REG %d = [%x]\n", i, fault.reg_i[i]);
++    printk(KERN_DEBUG "SP = [%x]\n", fault.SP);
++    printk(KERN_DEBUG "LR = [%x]\n", fault.LR);
++    printk(KERN_DEBUG "PC = [%x]\n", fault.PC);
++    printk(KERN_DEBUG "PSP = [%x]\n", fault.PSP);
++    printk(KERN_DEBUG "xPSR = [%x]\n", fault.xPSR);
++    printk(KERN_DEBUG "EXC_RETURN = [%x]\n", fault.EXC_RETURN);
++    printk(KERN_DEBUG "CONTROL = [%x]\n", fault.CONTROL);
+ 
+-    printk("STACK:\n");
++    printk(KERN_DEBUG "STACK:\n");
+     for(i=0; i<64; i+=4) {
+-        printk("%08x, %08x, %08x, %08x\n", msp[i], msp[i+1], msp[i+2], msp[i+3]);
++        printk(KERN_DEBUG "%08x, %08x, %08x, %08x\n", msp[i], msp[i+1], msp[i+2], msp[i+3]);
+     }
+ 
+     if (regs[0])
+     {
+-        printk("chip_id = 0x%8x\n", regs[0]);
+-        printk("CPUID = 0x%8x\n", regs[1]);
+-        printk("ICSR  = 0x%8x\n", regs[2]);
+-        printk("VTOR  = 0x%8x\n", regs[3]);
+-        printk("AIRCR = 0x%8x\n", regs[4]);
+-        printk("SHCSR = 0x%8x\n", regs[5]);
+-        printk("CFSR  = 0x%8x\n", regs[6]);
+-        printk("HFSR  = 0x%8x\n", regs[7]);
+-        printk("DFSR  = 0x%8x\n", regs[8]);
+-        printk("AFSR  = 0x%8x\n", regs[9]);
+-        printk("MMFAR = 0x%8x\n", regs[10]);
+-        printk("BFAR  = 0x%8x\n", regs[11]);
++        printk(KERN_DEBUG "chip_id = 0x%8x\n", regs[0]);
++        printk(KERN_DEBUG "CPUID = 0x%8x\n", regs[1]);
++        printk(KERN_DEBUG "ICSR  = 0x%8x\n", regs[2]);
++        printk(KERN_DEBUG "VTOR  = 0x%8x\n", regs[3]);
++        printk(KERN_DEBUG "AIRCR = 0x%8x\n", regs[4]);
++        printk(KERN_DEBUG "SHCSR = 0x%8x\n", regs[5]);
++        printk(KERN_DEBUG "CFSR  = 0x%8x\n", regs[6]);
++        printk(KERN_DEBUG "HFSR  = 0x%8x\n", regs[7]);
++        printk(KERN_DEBUG "DFSR  = 0x%8x\n", regs[8]);
++        printk(KERN_DEBUG "AFSR  = 0x%8x\n", regs[9]);
++        printk(KERN_DEBUG "MMFAR = 0x%8x\n", regs[10]);
++        printk(KERN_DEBUG "BFAR  = 0x%8x\n", regs[11]);
+     }
+ 
+     return 0;
+@@ -1142,13 +1142,13 @@
+ #endif
+ 	if ((rwnx_vif->wdev.iftype == NL80211_IFTYPE_STATION) || (rwnx_vif->wdev.iftype == NL80211_IFTYPE_P2P_CLIENT)) {
+ 		macaddr = (u8*)rwnx_vif->ndev->dev_addr;
+-		printk("deinit:macaddr:%x,%x,%x,%x,%x,%x\r\n", macaddr[0], macaddr[1], macaddr[2], \
++		printk(KERN_DEBUG "deinit:macaddr:%x,%x,%x,%x,%x,%x\r\n", macaddr[0], macaddr[1], macaddr[2], \
+ 							   macaddr[3], macaddr[4], macaddr[5]);
+ 
+ 		//spin_lock_bh(&rx_priv->stas_reord_lock);
+ 		list_for_each_entry_safe(reord_info, tmp, &rx_priv->stas_reord_list, list) {
+ 			macaddr = (u8*)rwnx_vif->ndev->dev_addr;
+-			printk("reord_mac:%x,%x,%x,%x,%x,%x\r\n", reord_info->mac_addr[0], reord_info->mac_addr[1], reord_info->mac_addr[2], \
++			printk(KERN_DEBUG "reord_mac:%x,%x,%x,%x,%x,%x\r\n", reord_info->mac_addr[0], reord_info->mac_addr[1], reord_info->mac_addr[2], \
+ 								   reord_info->mac_addr[3], reord_info->mac_addr[4], reord_info->mac_addr[5]);
+ 			if (!memcmp(reord_info->mac_addr, macaddr, 6)) {
+ 				reord_deinit_sta(rx_priv, reord_info);
+@@ -1499,7 +1499,7 @@
+     str_len = (ind->len < 32) ? ind->len : 32;
+     memcpy(str_msg, (char *)ind->buf, str_len);
+     str_msg[str_len] = '\0';
+-    printk("CustMsgInd: cmd=0x%x, len=%d, str=%s\r\n", ind->cmd, ind->len, str_msg);
++    printk(KERN_DEBUG "CustMsgInd: cmd=0x%x, len=%d, str=%s\r\n", ind->cmd, ind->len, str_msg);
+ 
+     return 0;
+ }
+@@ -1515,7 +1515,7 @@
+     memcpy(buffer, ind->info, ind->len);
+     buffer[ind->len] = '\0';
+ 
+-    printk("%s: %s\n", __func__, buffer);
++    printk(KERN_DEBUG "%s: %s\n", __func__, buffer);
+ 
+     return 0;
+ }
+@@ -1671,7 +1671,7 @@
+ 	if (!rwnx_hw->debugfs.fw_log.buf.data)
+ 		return ;
+ 
+-	//printk("end=%lx, len=%d\n", (unsigned long)rwnx_hw->debugfs.fw_log.buf.end, len);
++	//printk(KERN_DEBUG "end=%lx, len=%d\n", (unsigned long)rwnx_hw->debugfs.fw_log.buf.end, len);
+ 
+ 	spin_lock_bh(&rwnx_hw->debugfs.fw_log.lock);
+ 
+diff -ruN a/aic8800_fdrv/rwnx_msg_tx.c b/aic8800_fdrv/rwnx_msg_tx.c
+--- a/aic8800_fdrv/rwnx_msg_tx.c	2026-10-19 09:58:48
++++ b/aic8800_fdrv/rwnx_msg_tx.c	2026-10-19 10:06:20
+@@ -279,7 +279,7 @@
+ 	msg->dest_id = dest_id;
+ 	msg->src_id = src_id;
+ 	msg->param_len = param_len;
+-	//printk("rwnx_msg_zalloc size=%d  id=%d\n",msg->param_len,msg->id);
++	//printk(KERN_DEBUG "rwnx_msg_zalloc size=%d  id=%d\n",msg->param_len,msg->id);
+ 
+ 	return msg->param;
+ }
+@@ -376,11 +376,11 @@
+ 			spin_unlock_bh(&rwnx_hw->cmd_mgr->lock);
+ 			if(!empty) {
+ 				if(in_softirq()) {
+-        				printk("in_softirq:check cmdqueue empty\n");
++        				printk(KERN_DEBUG "in_softirq:check cmdqueue empty\n");
+ 					mdelay(10);
+ 				}
+ 				else {
+-        				printk("check cmdqueue empty\n");
++        				printk(KERN_DEBUG "check cmdqueue empty\n");
+ 					msleep(50);
+ 				}
+              		}
+@@ -415,7 +415,7 @@
+ 	int ret = 0;
+ 
+ //	RWNX_DBG(RWNX_FN_ENTRY_STR);
+-    printk("%s (%d)%s reqcfm:%d in_irq:%d in_softirq:%d in_atomic:%d\r\n",
++    printk(KERN_DEBUG "%s (%d)%s reqcfm:%d in_irq:%d in_softirq:%d in_atomic:%d\r\n",
+     __func__, reqid, RWNX_ID2STR(reqid), reqcfm, (int)in_hardirq(), (int)in_softirq(), (int)in_atomic());
+ 
+ 	rwnx_wakeup_lock(rwnx_hw->ws_tx);
+@@ -1323,7 +1323,7 @@
+ 		get_userconfig_xtal_cap(&xtal_cap);
+ 
+ 		if (xtal_cap.enable) {
+-			printk("user xtal cap: %d, cap_fine: %d\n", xtal_cap.xtal_cap, xtal_cap.xtal_cap_fine);
++			printk(KERN_DEBUG "user xtal cap: %d, cap_fine: %d\n", xtal_cap.xtal_cap, xtal_cap.xtal_cap_fine);
+ 			rf_calib_req->xtal_cap = xtal_cap.xtal_cap;
+ 			rf_calib_req->xtal_cap_fine = xtal_cap.xtal_cap_fine;
+ 		} else {
+@@ -1486,7 +1486,7 @@
+ 	/* Build the TEMP_COMP_SET_REQ message */
+ 	req = rwnx_msg_zalloc(MM_SET_VENDOR_SWCONFIG_REQ, TASK_MM, DRV_TASK_ID, sizeof(struct mm_set_vendor_swconfig_req));
+ 	if (!req) {
+-		printk("%s msg_alloc fail\n", __func__);
++		printk(KERN_ERR "%s msg_alloc fail\n", __func__);
+ 		return -ENOMEM;
+ 	}
+ 	req->swconfig_id = TEMP_COMP_SET_REQ;
+@@ -1495,9 +1495,9 @@
+ 
+ 	ret = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, cfm);
+ 	if (!ret)
+-		printk("temp_comp status: %d\n", cfm->temp_comp_set_cfm.status);
++		printk(KERN_DEBUG "temp_comp status: %d\n", cfm->temp_comp_set_cfm.status);
+ 	else {
+-		printk("%s msg_fail\n", __func__);
++		printk(KERN_ERR "%s msg_fail\n", __func__);
+ 		return ret;
+ 	}
+ 	return ret;
+@@ -1529,7 +1529,7 @@
+ 		req0->txop_bk = param[1];
+ 		req0->txop_vi = param[2];
+ 		req0->txop_vo = param[3];
+-		printk("set_acs_txop_req: be: %x,bk: %x,vi: %x,vo: %x\n",
++		printk(KERN_DEBUG "set_acs_txop_req: be: %x,bk: %x,vi: %x,vo: %x\n",
+                         req0->txop_be, req0->txop_bk, req0->txop_vi, req0->txop_vo);
+ 		/* Send the MM_SET_VENDOR_HWCONFIG_CFM  message to UMAC FW */
+ 		error = rwnx_send_msg(rwnx_hw, req0, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+@@ -1555,7 +1555,7 @@
+ 		req1->rc_retry_cnt[2] = param[11];
+ 		req1->ccademod_th = param[12];
+ 		req1->remove_1m2m = param[13];
+-		printk("set_channel_access_req:edca[]= %x %x %x %x\nvif_idx: %x, retry_cnt: %x, rts_en: %x, long_nav_en: %x, cfe_en: %x, rc_retry_cnt: %x:%x:%x, ccademod_th = %d remove_1m2m = %x\n",
++		printk(KERN_DEBUG "set_channel_access_req:edca[]= %x %x %x %x\nvif_idx: %x, retry_cnt: %x, rts_en: %x, long_nav_en: %x, cfe_en: %x, rc_retry_cnt: %x:%x:%x, ccademod_th = %d remove_1m2m = %x\n",
+ 			req1->edca[0], req1->edca[1], req1->edca[2], req1->edca[3], req1->vif_idx, req1->retry_cnt, req1->rts_en, req1->long_nav_en, req1->cfe_en, req1->rc_retry_cnt[0],req1->rc_retry_cnt[1], req1->rc_retry_cnt[2], req1->ccademod_th, req1->remove_1m2m);
+ 		/* Send the MM_SET_VENDOR_HWCONFIG_CFM  message to UMAC FW */
+ 		error = rwnx_send_msg(rwnx_hw, req1, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+@@ -1573,7 +1573,7 @@
+ 		req2->rx_startdelay_ofdm = param[3];
+ 		req2->rx_startdelay_long = param[4];
+ 		req2->rx_startdelay_short = param[5];
+-		printk("set_mac_timescale_req:sifsA_time: %x, sifsB_time: %x, slot_time: %x, rx_startdelay ofdm:%x long %x short %x\n",
++		printk(KERN_DEBUG "set_mac_timescale_req:sifsA_time: %x, sifsB_time: %x, slot_time: %x, rx_startdelay ofdm:%x long %x short %x\n",
+ 			req2->sifsA_time, req2->sifsB_time, req2->slot_time, req2->rx_startdelay_ofdm, req2->rx_startdelay_long, req2->rx_startdelay_short);
+ 		/* Send the MM_SET_VENDOR_HWCONFIG_CFM  message to UMAC FW */
+ 		error = rwnx_send_msg(rwnx_hw, req2, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+@@ -1590,7 +1590,7 @@
+ 		req3->cca20s_rise_th = param[2];
+ 		req3->cca20p_fall_th = param[3];
+ 		req3->cca20s_fall_th = param[4];
+-		printk("cca_threshold_req: auto_cca_en:%d\ncca20p_rise_th = %d\ncca20s_rise_th = %d\ncca20p_fall_th = %d\ncca20s_fall_th = %d\n",
++		printk(KERN_DEBUG "cca_threshold_req: auto_cca_en:%d\ncca20p_rise_th = %d\ncca20s_rise_th = %d\ncca20p_fall_th = %d\ncca20s_fall_th = %d\n",
+ 			req3->auto_cca_en, req3->cca20p_rise_th, req3->cca20s_rise_th, req3->cca20p_fall_th, req3->cca20s_fall_th);
+ 		/* Send the MM_SET_VENDOR_HWCONFIG_CFM  message to UMAC FW */
+ 		error = rwnx_send_msg(rwnx_hw, req3, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+@@ -1602,7 +1602,7 @@
+ 		    return -ENOMEM;
+ 		req4->hwconfig_id = hwconfig_id;
+ 		req4->bwmode = param[0];
+-		printk("bwmode :%d\n", req4->bwmode);
++		printk(KERN_DEBUG "bwmode :%d\n", req4->bwmode);
+                 /* Send the MM_SET_VENDOR_HWCONFIG_CFM  message to UMAC FW */
+ 		error = rwnx_send_msg(rwnx_hw, req4, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+ 		break;
+@@ -1623,9 +1623,9 @@
+                         if (param_out) {
+                                 param_out[0] = (int32_t)cfm.chip_temp_cfm.degree;
+                         }
+-                        printk("get_chip_temp degree=%d\n", cfm.chip_temp_cfm.degree);
++                        printk(KERN_DEBUG "get_chip_temp degree=%d\n", cfm.chip_temp_cfm.degree);
+                 } else {
+-                        printk("get_chip_temp err=%d\n", error);
++                        printk(KERN_ERR "get_chip_temp err=%d\n", error);
+                         }
+                 }
+ 		break;
+@@ -1649,7 +1649,7 @@
+                 /* Send the MM_GET_MAC_ADDR_REQ  message to UMAC FW */
+                 error = rwnx_send_msg(rwnx_hw, req5, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+                 if(!error)
+-                        printk("set ap_ps_level=%d \n",param[0]);
++                        printk(KERN_DEBUG "set ap_ps_level=%d \n",param[0]);
+                 break;
+ 
+         case CUSTOMIZED_FREQ_REQ:
+@@ -1662,7 +1662,7 @@
+                     req6->raw_freq[i] = param [i];
+                     req6->map_freq[i] = param [i + 4];
+                 }
+-                printk("customized_freq_req: raw_freq[ %d %d %d %d ], map_freq[ %d %d %d %d]\n",
++                printk(KERN_DEBUG "customized_freq_req: raw_freq[ %d %d %d %d ], map_freq[ %d %d %d %d]\n",
+                         param[0], param[1], param[2], param[3], param[4], param[5], param[6], param[7]);
+                 /* Send the MM_SET_VENDOR_HWCONFIG_CFM  message to UMAC FW */
+                 error = rwnx_send_msg(rwnx_hw, req5, 1, MM_SET_VENDOR_HWCONFIG_CFM, NULL);
+@@ -1691,12 +1691,12 @@
+         case BCN_CFG_REQ:
+             /* Build the BCN_CFG_REQ message */
+             req->bcn_cfg_req.tim_bcmc_ignored_enable = (bool_l)param_in[0];
+-            printk("bcn_cfg_req: tim_bcmc_ignd=%d\n", req->bcn_cfg_req.tim_bcmc_ignored_enable);
++            printk(KERN_DEBUG "bcn_cfg_req: tim_bcmc_ignd=%d\n", req->bcn_cfg_req.tim_bcmc_ignored_enable);
+             /* Send the MM_SET_VENDOR_SWCONFIG_REQ message to UMAC FW */
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             if (!error) {
+                 param_out[0] = (int32_t)cfm.bcn_cfg_cfm.tim_bcmc_ignored_status;
+-                printk("status=%d\n", cfm.bcn_cfg_cfm.tim_bcmc_ignored_status);
++                printk(KERN_DEBUG "status=%d\n", cfm.bcn_cfg_cfm.tim_bcmc_ignored_status);
+             }
+             break;
+ 
+@@ -1704,24 +1704,24 @@
+             /* Build the TEMP_COMP_SET_REQ message */
+             req->temp_comp_set_req.enable = (u8_l)param_in[0];
+             req->temp_comp_set_req.tmr_period_ms = (u32_l)param_in[1];
+-            printk("temp_comp_set_req: en=%d, tmr=%x\n",
++            printk(KERN_DEBUG "temp_comp_set_req: en=%d, tmr=%x\n",
+                 req->temp_comp_set_req.enable, req->temp_comp_set_req.tmr_period_ms);
+             /* Send the MM_SET_VENDOR_SWCONFIG_REQ message to UMAC FW */
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             if (!error) {
+                 param_out[0] = (int32_t)cfm.temp_comp_set_cfm.status;
+-                printk("status=%d\n", cfm.temp_comp_set_cfm.status);
++                printk(KERN_DEBUG "status=%d\n", cfm.temp_comp_set_cfm.status);
+             }
+             break;
+ 
+         case TEMP_COMP_GET_REQ:
+-            printk("temp_comp_get_req\n");
++            printk(KERN_DEBUG "temp_comp_get_req\n");
+             /* Send the MM_SET_VENDOR_SWCONFIG_REQ message to UMAC FW */
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             if (!error) {
+                 param_out[0] = (int32_t)cfm.temp_comp_get_cfm.status;
+                 param_out[1] = (int32_t)cfm.temp_comp_get_cfm.degree;
+-                printk("status=%d, degree=%d\n",
++                printk(KERN_DEBUG "status=%d, degree=%d\n",
+                     cfm.temp_comp_get_cfm.status, cfm.temp_comp_get_cfm.degree);
+             }
+             break;
+@@ -1729,24 +1729,24 @@
+         case EXT_FLAGS_SET_REQ:
+             /* Build the EXT_FLAGS_SET_REQ message */
+             req->ext_flags_set_req.user_flags = (u32_l)param_in[0];
+-            printk("ext_flags_set_req: flags=%x\n",
++            printk(KERN_DEBUG "ext_flags_set_req: flags=%x\n",
+                 req->ext_flags_set_req.user_flags);
+             /* Send the MM_SET_VENDOR_SWCONFIG_REQ message to UMAC FW */
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             if (!error) {
+                 param_out[0] = (uint32_t)cfm.ext_flags_set_cfm.user_flags;
+-                printk("cfm flags=%x\n", cfm.ext_flags_set_cfm.user_flags);
++                printk(KERN_DEBUG "cfm flags=%x\n", cfm.ext_flags_set_cfm.user_flags);
+             }
+             break;
+ 
+         case EXT_FLAGS_GET_REQ:
+             /* Build the EXT_FLAGS_GET_REQ message */
+-            printk("ext_flags_get_req\n");
++            printk(KERN_DEBUG "ext_flags_get_req\n");
+             /* Send the MM_SET_VENDOR_SWCONFIG_REQ message to UMAC FW */
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             if (!error) {
+                 param_out[0] = (uint32_t)cfm.ext_flags_get_cfm.user_flags;
+-                printk("cfm flags=%x\n", cfm.ext_flags_get_cfm.user_flags);
++                printk(KERN_DEBUG "cfm flags=%x\n", cfm.ext_flags_get_cfm.user_flags);
+             }
+             break;
+ 
+@@ -1754,18 +1754,18 @@
+             /* Build the EXT_FLAGS_MASK_SET_REQ message */
+             req->ext_flags_mask_set_req.user_flags_mask = (u32_l)param_in[0];
+             req->ext_flags_mask_set_req.user_flags_val = (u32_l)param_in[1];
+-            printk("ext_flags_mask_set_req: flags mask=0x%x, val=0x%x\n",
++            printk(KERN_DEBUG "ext_flags_mask_set_req: flags mask=0x%x, val=0x%x\n",
+                 req->ext_flags_mask_set_req.user_flags_mask, req->ext_flags_mask_set_req.user_flags_val);
+             /* Send the MM_SET_VENDOR_SWCONFIG_REQ message to UMAC FW */
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             if (!error) {
+                 param_out[0] = (uint32_t)cfm.ext_flags_mask_set_cfm.user_flags;
+-                printk("cfm flags=%x\n", cfm.ext_flags_mask_set_cfm.user_flags);
++                printk(KERN_DEBUG "cfm flags=%x\n", cfm.ext_flags_mask_set_cfm.user_flags);
+             }
+             break;
+         case FWLOG_REDIR_ENABLE_REQ:
+             req->fwlog_redir_req.enable = param_in[0];
+-            printk("aicwf fwlog_redir_req.enable: %d\n", req->fwlog_redir_req.enable);
++            printk(KERN_DEBUG "aicwf fwlog_redir_req.enable: %d\n", req->fwlog_redir_req.enable);
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             break;
+ 
+@@ -2172,7 +2172,7 @@
+             break;
+         case FWLOG_REDIR_ENABLE_REQ_X2:
+             req->fwlog_redir_req.enable = param_in[0];
+-            printk("aicwf fwlog_redir_req.enable: %d\n", req->fwlog_redir_req.enable);
++            printk(KERN_DEBUG "aicwf fwlog_redir_req.enable: %d\n", req->fwlog_redir_req.enable);
+             error = rwnx_send_msg(rwnx_hw, req, 1, MM_SET_VENDOR_SWCONFIG_CFM, &cfm);
+             break;
+         default:
+@@ -2233,7 +2233,7 @@
+ 
+ 	error = rwnx_send_msg(rwnx_hw, req, 1, TDLS_SDIO_BT_SEND_CFM, &cfm);
+ 	if(!cfm.status){
+-		printk("bt send no cfm");
++		printk(KERN_DEBUG "bt send no cfm");
+ 	}
+ 
+ 	return error;
+@@ -3293,7 +3293,7 @@
+     struct aic_sta *sta = &rwnx_hw->aic_table[rwnx_vif->ap.aic_index];
+ 
+ 	RWNX_DBG(RWNX_FN_ENTRY_STR);
+-    printk("assoc_req idx %d, he: %d, vht: %d\n ", rwnx_vif->ap.aic_index, sta->he, sta->vht);
++    printk(KERN_DEBUG "assoc_req idx %d, he: %d, vht: %d\n ", rwnx_vif->ap.aic_index, sta->he, sta->vht);
+     if (rwnx_vif->ap.aic_index < (NX_REMOTE_STA_MAX + NX_VIRT_DEV_MAX - 1))
+         rwnx_vif->ap.aic_index++;
+     else
+@@ -3571,7 +3571,7 @@
+ 
+ 	RWNX_DBG(RWNX_FN_ENTRY_STR);
+ 
+-	printk("%s %d %d \n", __func__, lp_level, disable_filter);
++	printk(KERN_DEBUG "%s %d %d \n", __func__, lp_level, disable_filter);
+ 	/* Build the ME_SET_LP_LEVEL_REQ message */
+ 	req = rwnx_msg_zalloc(ME_SET_LP_LEVEL_REQ, TASK_ME, DRV_TASK_ID,
+ 						  sizeof(struct me_set_lp_level_req));
+@@ -3695,7 +3695,7 @@
+ 	if (sme->bssid)
+ 		memcpy(rwnx_vif->sta.bssid, sme->bssid, ETH_ALEN);
+ 
+-	printk("%s drv_vif_index:%d connect to %s(%d) channel:%d auth_type:%d\r\n",
++	printk(KERN_DEBUG "%s drv_vif_index:%d connect to %s(%d) channel:%d auth_type:%d\r\n",
+ 		__func__,
+ 		rwnx_vif->drv_vif_index,
+ 		rwnx_vif->sta.ssid,
+@@ -3839,7 +3839,7 @@
+ #else
+ 	req->chan.flags = 0;
+ #endif
+-	printk("chan.flags %u \n",req->chan.flags);
++	printk(KERN_DEBUG "chan.flags %u \n",req->chan.flags);
+ 	req->chan.tx_power = chan_to_fw_pwr(settings->chandef.chan->max_power);
+ 	req->center_freq1 = settings->chandef.center_freq1;
+ 	req->center_freq2 = settings->chandef.center_freq2;
+@@ -3944,7 +3944,7 @@
+ 				ie_req->ie[index + 5] == vendor_extension_subelement[2]){
+ 				index = index + 2;
+ 				vendor_extension_subelement_len = ie_req->ie[index];
+-				printk("%s find vendor_extension_subelement,index:%d len:%d\r\n", __func__, index, ie_req->ie[index]);
++				printk(KERN_DEBUG "%s find vendor_extension_subelement,index:%d len:%d\r\n", __func__, index, ie_req->ie[index]);
+ 				break;
+ 			}
+ 		}
+diff -ruN a/aic8800_fdrv/rwnx_platform.c b/aic8800_fdrv/rwnx_platform.c
+--- a/aic8800_fdrv/rwnx_platform.c	2026-10-19 09:58:48
++++ b/aic8800_fdrv/rwnx_platform.c	2026-10-19 10:06:20
+@@ -593,12 +593,12 @@
+ 	int size = 0;
+ 	int ret = 0;
+ 
+-	printk("%s: request firmware = %s \n", __func__ ,name);
++	printk(KERN_DEBUG "%s: request firmware = %s \n", __func__ ,name);
+ 
+ 	ret = request_firmware(&fw, name, NULL);
+ 
+ 	if (ret < 0) {
+-		printk("Load %s fail\n", name);
++		printk(KERN_ERR "Load %s fail\n", name);
+ 		release_firmware(fw);
+ 		return -1;
+ 	}
+@@ -607,7 +607,7 @@
+ 	dst = (u32 *)fw->data;
+ 
+ 	if (size <= 0) {
+-		printk("wrong size of firmware file\n");
++		printk(KERN_DEBUG "wrong size of firmware file\n");
+ 		release_firmware(fw);
+ 		return -1;
+ 	}
+@@ -622,7 +622,7 @@
+ 	MD5Init(&md5);
+ 	MD5Update(&md5, (unsigned char *)buffer, size);
+ 	MD5Final(&md5, decrypt);
+-	printk(MD5PINRT, MD5(decrypt));
++	printk(KERN_DEBUG MD5PINRT, MD5(decrypt));
+ 
+ 	release_firmware(fw);
+ 
+@@ -809,7 +809,7 @@
+ 	AICWFDBG(LOGINFO, "size=%d, dst[0]=%x\n", size, dst[0]);
+ 	if (size > 512) {
+ 		for (; i < (size - 512); i += 512) {
+-			//printk("wr blk 0: %p -> %x\r\n", dst + i / 4, fw_addr + i);
++			//printk(KERN_DEBUG "wr blk 0: %p -> %x\r\n", dst + i / 4, fw_addr + i);
+ 			err = rwnx_send_dbg_mem_block_write_req(rwnx_hw, fw_addr + i, 512, dst + i / 4);
+ 			if (err) {
+ 				AICWFDBG(LOGERROR, "bin upload fail: %x, err:%d\r\n", fw_addr + i, err);
+@@ -818,7 +818,7 @@
+ 		}
+ 	}
+ 	if (!err && (i < size)) {
+-		//printk("wr blk 1: %p -> %x\r\n", dst + i / 4, fw_addr + i);
++		//printk(KERN_DEBUG "wr blk 1: %p -> %x\r\n", dst + i / 4, fw_addr + i);
+ 		err = rwnx_send_dbg_mem_block_write_req(rwnx_hw, fw_addr + i, size - i, dst + i / 4);
+ 		if (err) {
+ 			AICWFDBG(LOGERROR, "bin upload fail: %x, err:%d\r\n", fw_addr + i, err);
+@@ -1056,7 +1056,7 @@
+ 	    }
+ 	}
+ 
+-	printk("%s:txpwr_min:%d \r\n",__func__,power);
++	printk(KERN_DEBUG "%s:txpwr_min:%d \r\n",__func__,power);
+ 	return power;
+ }
+ 
+@@ -1221,7 +1221,7 @@
+ 			userconfig_info.txpwr_lvl_v2.pwrlvl_11ax_2g4[i] += value;
+ 	    }
+ 	}
+-	printk("%s:value:%d\r\n", __func__, value);
++	printk(KERN_DEBUG "%s:value:%d\r\n", __func__, value);
+ }
+ 
+ 
+@@ -1911,11 +1911,11 @@
+                 return;
+         }
+ 
+-	printk("%s rwnx_hw->vendor_info:0x%02X \r\n", __func__, rwnx_hw->vendor_info);
++	printk(KERN_DEBUG "%s rwnx_hw->vendor_info:0x%02X \r\n", __func__, rwnx_hw->vendor_info);
+ 	if (rwnx_hw->vendor_info == 0x00 ||
+ 		(rwnx_hw->vendor_info > (sizeof(parse_key_prefix) / sizeof(parse_key_prefix[0]) - 1))) {
+-		printk("Unsuppor vendor info config\n");
+-		printk("Using module0 config\n");
++		printk(KERN_DEBUG "Unsuppor vendor info config\n");
++		printk(KERN_DEBUG "Using module0 config\n");
+ 		rwnx_hw->vendor_info = 0x01;
+ 		//return;
+ 	}
+@@ -1949,7 +1949,7 @@
+ 			if (parse_key_val(line, keyname, conf) == 0) {
+ 				err = kstrtol(conf, 0, &val);
+ 				*(unsigned long *)((unsigned long)&nvram_info + parse_match_tab[i].offset) = val;
+-				printk("%s, %s = %ld\n",  __func__, parse_match_tab[i].keyname, val);
++				printk(KERN_DEBUG "%s, %s = %ld\n",  __func__, parse_match_tab[i].keyname, val);
+ 				break;
+ 			}
+ 		}
+@@ -2313,12 +2313,12 @@
+     /* open the firmware file */
+     fp=filp_open(path, O_RDONLY, 0);
+     if(IS_ERR(fp) || (!fp)){
+-		printk("%s: %s file failed to open\n", __func__, name);
++		printk(KERN_ERR "%s: %s file failed to open\n", __func__, name);
+ 		if(IS_ERR(fp)){
+-			printk("is_Err\n");
++			printk(KERN_ERR "is_Err\n");
+ 		}
+ 		if((!fp)){
+-			printk("null\n");
++			printk(KERN_DEBUG "null\n");
+ 		}
+ 		*fw_buf=NULL;
+ 		__putname(path);
+@@ -2328,7 +2328,7 @@
+ 
+     size = i_size_read(file_inode(fp));
+     if(size<=0){
+-            printk("%s: %s file size invalid %d\n", __func__, name, size);
++            printk(KERN_ERR "%s: %s file size invalid %d\n", __func__, name, size);
+             *fw_buf=NULL;
+             __putname(path);
+             filp_close(fp,NULL);
+@@ -2355,7 +2355,7 @@
+     #endif
+ 
+     if(size != rdlen){
+-            printk("%s: %s file rdlen invalid %d %d\n", __func__, name, (int)rdlen, size);
++            printk(KERN_ERR "%s: %s file rdlen invalid %d %d\n", __func__, name, (int)rdlen, size);
+             *fw_buf=NULL;
+             __putname(path);
+             filp_close(fp,NULL);
+@@ -2366,13 +2366,13 @@
+     }
+     if(rdlen > 0){
+             fp->f_pos += rdlen;
+-            //printk("f_pos=%d\n", (int)fp->f_pos);
++            //printk(KERN_DEBUG "f_pos=%d\n", (int)fp->f_pos);
+     }
+ 
+ #if 0
+    /*start to transform the data format*/
+     src = (u32*)buffer;
+-    //printk("malloc dst\n");
++    //printk(KERN_DEBUG "malloc dst\n");
+     dst = (u32*)vmalloc(size);
+     memset(dst, 0, size);
+ 
+@@ -2411,19 +2411,19 @@
+     int size;
+     u32 *dst=NULL;
+ 
+-	printk("userconfig file path:%s \r\n", filename);
++	printk(KERN_DEBUG "userconfig file path:%s \r\n", filename);
+ 
+     /* load aic firmware */
+     size = aic_load_firmware(&dst, fw_path ,filename, NULL);
+     if(size <= 0){
+-            printk("wrong size of firmware file\n");
++            printk(KERN_DEBUG "wrong size of firmware file\n");
+             vfree(dst);
+             dst = NULL;
+             return 0;
+     }
+ 
+ 	/* Copy the file on the Embedded side */
+-    printk("### Upload %s userconfig, size=%d\n", filename, size);
++    printk(KERN_DEBUG "### Upload %s userconfig, size=%d\n", filename, size);
+ 
+ 	rwnx_plat_userconfig_parsing(rwnx_hw, (char *)dst, size);
+ 
+@@ -2432,7 +2432,7 @@
+         dst = NULL;
+     }
+ 
+-	printk("userconfig download complete\n\n");
++	printk(KERN_DEBUG "userconfig download complete\n\n");
+ 
+ 	return 0;
+ 
+diff -ruN a/aic8800_fdrv/rwnx_rx.c b/aic8800_fdrv/rwnx_rx.c
+--- a/aic8800_fdrv/rwnx_rx.c	2026-10-19 09:58:48
++++ b/aic8800_fdrv/rwnx_rx.c	2026-10-19 10:06:20
+@@ -352,7 +352,7 @@
+ 	skb_reset_mac_header(rx_skb);
+ 	eth = eth_hdr(rx_skb);
+ 
+-	//printk("resend\n");
++	//printk(KERN_DEBUG "resend\n");
+ 	/* resend pkt on wireless interface */
+ 	/* always need to copy buffer when forward=0 to get enough headrom for tsdesc */
+ 	skb_copy = skb_copy_expand(rx_skb, sizeof(struct rwnx_txhdr) +
+@@ -421,7 +421,7 @@
+ 	rwnx_vif->net_stats.rx_packets++;
+ 	rwnx_vif->net_stats.rx_bytes += rx_skb->len;
+ 
+-	//printk("forward\n");
++	//printk(KERN_DEBUG "forward\n");
+ 
+ 	rx_skb->protocol = eth_type_trans(rx_skb, rwnx_vif->ndev);
+ 	memset(rx_skb->cb, 0, sizeof(rx_skb->cb));
+@@ -854,7 +854,7 @@
+ 	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)skb->data;
+ 	struct rx_vector_1 *rxvect = &hw_rxhdr->hwvect.rx_vect1;
+ 
+-	//printk("rwnx_rx_mgmt\n");
++	//printk(KERN_DEBUG "rwnx_rx_mgmt\n");
+ 	if(skb->data[0]!=0x80 && skb->data[0]!=0x40)
+ 		AICWFDBG(LOGDEBUG,"rxmgmt:%x,%x\n", skb->data[0], skb->data[1]);
+ 
+@@ -864,7 +864,7 @@
+ 	if (RWNX_VIF_TYPE(rwnx_vif) == NL80211_IFTYPE_AP) {
+ #if 0
+ 		if(skb->data[0] != 0x80)
+-			printk("rx mgmt:%02x\n", mgmt->frame_control);
++			printk(KERN_DEBUG "rx mgmt:%02x\n", mgmt->frame_control);
+ #endif
+ 
+ 		if (ieee80211_is_assoc_req(mgmt->frame_control)) {
+@@ -911,7 +911,7 @@
+ 		AICWFDBG(LOGDEBUG,"rxmgmt:%x,%x\n", skb->data[0], skb->data[1]);
+ 
+     if (ieee80211_is_assoc_req(mgmt->frame_control) && rwnx_vif->wdev.iftype == NL80211_IFTYPE_AP) {
+-        printk("ASSOC_REQ: sta_idx %d MAC %pM\n", rwnx_vif->ap.aic_index, mgmt->sa);
++        printk(KERN_DEBUG "ASSOC_REQ: sta_idx %d MAC %pM\n", rwnx_vif->ap.aic_index, mgmt->sa);
+         sta->sta_idx = rwnx_vif->ap.aic_index;
+         len = skb->len - (mgmt->u.assoc_req.variable - skb->data);
+ 
+@@ -920,7 +920,7 @@
+ 		struct ieee80211_he_mcs_nss_supp *he_mcs;
+         ie = cfg80211_find_ext_ie(WLAN_EID_EXT_HE_CAPABILITY, mgmt->u.assoc_req.variable, len);
+         if (ie && ie[1] >= sizeof(*he) + 1) {
+-            printk("assoc_req: find he\n");
++            printk(KERN_DEBUG "assoc_req: find he\n");
+ 			he = (struct ieee80211_he_cap_elem *)(ie+3);
+ 			he_mcs = (struct ieee80211_he_mcs_nss_supp *)((u8 *)he + sizeof(*he));
+ 			memcpy(&sta->he_cap_elem,ie+3,sizeof(struct ieee80211_he_cap_elem));
+@@ -930,7 +930,7 @@
+             sta->he = true;
+         }
+         else {
+-            printk("assoc_req: no find he\n");
++            printk(KERN_DEBUG "assoc_req: no find he\n");
+             sta->he = false;
+         }
+         #endif
+@@ -939,12 +939,12 @@
+         struct ieee80211_vht_cap *vht;
+         ie = cfg80211_find_ie(WLAN_EID_VHT_CAPABILITY, mgmt->u.assoc_req.variable, len);
+         if (ie && ie[1] >= sizeof(*vht)) {
+-            printk("assoc_req: find vht\n");
++            printk(KERN_DEBUG "assoc_req: find vht\n");
+ 			memcpy(&sta->vht_cap_info,ie+2,4);
+ 			memcpy(&sta->supp_mcs,ie+2+4,sizeof(struct ieee80211_vht_mcs_info));
+             sta->vht = true;
+         } else {
+-            printk("assoc_req: no find vht\n");
++            printk(KERN_DEBUG "assoc_req: no find vht\n");
+             sta->vht = false;
+         }
+         #endif
+@@ -953,7 +953,7 @@
+ 
+ 	/*if (ieee80211_is_mgmt(mgmt->frame_control) &&
+ 	    (skb->len <= 24 || skb->len > 768)) {
+-	    printk("mgmt err\n");
++	    printk(KERN_ERR "mgmt err\n");
+ 	    return;
+ 	}*/
+ 	if (ieee80211_is_beacon(mgmt->frame_control)) {
+@@ -1796,14 +1796,14 @@
+ 				resend_skb = resend_next_skb;
+ 			}
+ 			if(resend_cnt != prframe->ap_resend_cnt)
+-				printk("resend cnt error: %d,%d\n", resend_cnt, prframe->ap_resend_cnt);
++				printk(KERN_ERR "resend cnt error: %d,%d\n", resend_cnt, prframe->ap_resend_cnt);
+ 
+ 			if(!prframe->ap_fwd_cnt) {
+ 				prframe->pkt = NULL;
+ 				reord_rxframe_free(&rx_priv->freeq_lock, rxframes_freequeue, &prframe->rxframe_list);
+ 				return 0;
+ 			} //else
+-              //  printk("both has resend & fwd\n");
++              //  printk(KERN_DEBUG "both has resend & fwd\n");
+ 		}
+ 	} else {
+ 		if(!prframe->forward) {
+@@ -1827,7 +1827,7 @@
+ 		struct sk_buff *fwd_next_skb;
+ 		u8 fwd_cnt = 0;
+ 		while(fwd_skb) {
+-            //printk("single ind:%p\n", fwd_skb);
++            //printk(KERN_DEBUG "single ind:%p\n", fwd_skb);
+ 			fwd_cnt++;
+ 			fwd_next_skb = fwd_skb->next;
+ 			__skb_queue_tail(&list, fwd_skb);
+@@ -1843,7 +1843,7 @@
+ 
+     	rwnx_vif->net_stats.rx_packets++;
+     	rwnx_vif->net_stats.rx_bytes += rx_skb->len;
+-    	//printk("netif sn=%d, len=%d\n", precv_frame->attrib.seq_num, skb->len);
++    	//printk(KERN_DEBUG "netif sn=%d, len=%d\n", precv_frame->attrib.seq_num, skb->len);
+ 
+     	rx_skb->dev = rwnx_vif->ndev;
+     	rx_skb->protocol = eth_type_trans(rx_skb, rwnx_vif->ndev);
+@@ -2089,16 +2089,16 @@
+ #if 1
+         if(pframe->rx_data[42] == 0x80){//this is rtp package
+             if(pframe->seq_num == preorder_ctrl->ind_sn){
+-                printk("%s pframe->seq_num1:%d \r\n", __func__, pframe->seq_num);
++                printk(KERN_DEBUG "%s pframe->seq_num1:%d \r\n", __func__, pframe->seq_num);
+                 reord_single_frame_ind(rx_priv, pframe);//not need to reorder
+             }else{
+-				printk("%s free pframe->seq_num:%d fwd_cnt %d resend_cnt %d \r\n", __func__, pframe->seq_num,pframe->ap_fwd_cnt,pframe->ap_resend_cnt);
++				printk(KERN_DEBUG "%s free pframe->seq_num:%d fwd_cnt %d resend_cnt %d \r\n", __func__, pframe->seq_num,pframe->ap_fwd_cnt,pframe->ap_resend_cnt);
+ 				aicwf_pframe_free(rx_priv, pframe);
+ 
+                 reord_rxframe_free(&rx_priv->freeq_lock, &rx_priv->rxframes_freequeue, &pframe->rxframe_list);
+             }
+         }else{
+-            //printk("%s pframe->seq_num2:%d \r\n", __func__, pframe->seq_num);
++            //printk(KERN_DEBUG "%s pframe->seq_num2:%d \r\n", __func__, pframe->seq_num);
+             reord_single_frame_ind(rx_priv, pframe);//not need to reorder
+         }
+ #else
+@@ -2196,7 +2196,7 @@
+ 
+ 	if (!hw_rxhdr->hwvect.ga_frame) {
+ 		if (((skb->data[0] & 0x0C) == 0) && (skb->data[1] & 0x40) == 0x40) { //protect management frame
+-			printk("frame type %x\n", skb->data[0]);
++			printk(KERN_DEBUG "frame type %x\n", skb->data[0]);
+ 			if((hw_rxhdr->hwvect.decr_status == RWNX_RX_HD_DECR_CCMP128) ||
+ 			(hw_rxhdr->hwvect.decr_status == RWNX_RX_HD_DECR_CCMP256) ||
+ 			(hw_rxhdr->hwvect.decr_status == RWNX_RX_HD_DECR_GCMP128) ||
+@@ -2206,7 +2206,7 @@
+ 				memcpy(skb->data, mgmt_header, hdr_len);
+ 				hw_rxhdr->hwvect.len -= 8;
+ 			} else {
+-				printk("unsupport decr_status:%d\n", hw_rxhdr->hwvect.decr_status);
++				printk(KERN_DEBUG "unsupport decr_status:%d\n", hw_rxhdr->hwvect.decr_status);
+ 			}
+ 		}
+ 	}
+@@ -2225,7 +2225,7 @@
+ 	defrag_ctrl = timer_container_of(defrag_ctrl, t, defrag_timer);
+ #endif
+ 
+-	printk("%s:%p\r\n", __func__, defrag_ctrl);
++	printk(KERN_DEBUG "%s:%p\r\n", __func__, defrag_ctrl);
+ 	spin_lock_bh(&defrag_ctrl->rwnx_hw->defrag_lock);
+ 	list_del_init(&defrag_ctrl->list);
+ 	dev_kfree_skb(defrag_ctrl->skb);
+@@ -2255,14 +2255,14 @@
+             else if (skb->len == (sublen+14))
+                 len_alligned = sublen+14;
+             else {
+-                printk("accroding to amsdu: this will not happen\n");
++                printk(KERN_DEBUG "accroding to amsdu: this will not happen\n");
+                 break;
+             }
+-            //printk("sublen = %d, %x, %x, %x, %x\r\n", sublen,skb->data[0], skb->data[1], skb->data[12], skb->data[13]);
++            //printk(KERN_DEBUG "sublen = %d, %x, %x, %x, %x\r\n", sublen,skb->data[0], skb->data[1], skb->data[12], skb->data[13]);
+ #if 1
+             sub_skb = __dev_alloc_skb(sublen - 6 + 12, GFP_ATOMIC);
+             if(!sub_skb){
+-                printk("sub_skb alloc fail:%d\n", sublen);
++                printk(KERN_ERR "sub_skb alloc fail:%d\n", sublen);
+                 break;
+             }
+             skb_put(sub_skb, sublen - 6 + 12);
+@@ -2272,20 +2272,20 @@
+ 
+             rwnx_vif = rwnx_rx_get_vif(rwnx_hw, vif_idx);
+             if (!rwnx_vif) {
+-                printk("Frame received but no active vif (%d)", vif_idx);
++                printk(KERN_DEBUG "Frame received but no active vif (%d)", vif_idx);
+                 //dev_kfree_skb(sub_skb);
+                 break;
+             }
+ 
+             __skb_queue_tail(list, sub_skb);
+ 
+-            //printk("a:%p\n", sub_skb);
++            //printk(KERN_DEBUG "a:%p\n", sub_skb);
+             //if (!rwnx_rx_data_skb(rwnx_hw, rwnx_vif, sub_skb, hw_rxhdr))
+             //    dev_kfree_skb(sub_skb);
+ #endif
+             skb_pull(skb, len_alligned);
+         }
+-        //printk("af:%p\n", skb);
++        //printk(KERN_DEBUG "af:%p\n", skb);
+ 
+         dev_kfree_skb(skb);
+         //return 0;
+@@ -2352,7 +2352,7 @@
+ #ifdef AICWF_RX_REORDER
+ 	if (hw_rxhdr->is_monitor_vif) {
+ 		status = RX_STAT_MONITOR;
+-		//printk("monitor rx\n");
++		//printk(KERN_DEBUG "monitor rx\n");
+ 	}
+ #endif
+ 
+@@ -2526,14 +2526,14 @@
+ #ifdef CONFIG_SUPPORT_4ADDR
+ 			if (b_4addr) {
+ 				if ((skb->data[1] & 0x3) != 0x3) {
+-					printk("aicwf: 4addr DS error, to_from ds:%d\n", skb->data[1] & 0x3);
++					printk(KERN_ERR "aicwf: 4addr DS error, to_from ds:%d\n", skb->data[1] & 0x3);
+ 					print_hex_dump(KERN_ERR,"rx_4addr ",DUMP_PREFIX_NONE, 16, 1, skb->data, skb->len, false);
+ 				}
+ 				memcpy(ra, &skb->data[16], MAC_ADDR_LEN);
+ 				memcpy(ta, &skb->data[24], MAC_ADDR_LEN);
+-				// printk("aicwf 4addr: da: %pM, sa: %pM\n", ra, ta);
++				// printk(KERN_DEBUG "aicwf 4addr: da: %pM, sa: %pM\n", ra, ta);
+ 			} else {
+-				//printk("aicwf: to_from ds:%d\n", skb->data[1] & 0x3);
++				//printk(KERN_DEBUG "aicwf: to_from ds:%d\n", skb->data[1] & 0x3);
+ 				if((skb->data[1] & 0x3) == 0x1)  {// to ds
+ 					memcpy(ra, &skb->data[16], MAC_ADDR_LEN);
+ 					memcpy(ta, &skb->data[10], MAC_ADDR_LEN);
+@@ -2560,7 +2560,7 @@
+ 						spin_lock_bh(&vif_itr->rwnx_hw->cb_lock);
+ 						list_for_each_entry(cur_sta, &vif_itr->ap.sta_list, list) {
+ 							if (!memcmp(cur_sta->mac_addr, ta, MAC_ADDR_LEN)) {
+-								//printk("aicwf filter out, %pM\n", ta);
++								//printk(KERN_DEBUG "aicwf filter out, %pM\n", ta);
+ 								dev_kfree_skb(skb);
+ 								spin_unlock_bh(&vif_itr->rwnx_hw->cb_lock);
+ 								goto end;
+@@ -2626,7 +2626,7 @@
+ 				len_alligned = 0;
+ 				sublen = 0;
+ 				sub_skb = NULL;
+-				//printk("is_len:%d, pull:%d\n", skb->len, pull_len);
++				//printk(KERN_DEBUG "is_len:%d, pull:%d\n", skb->len, pull_len);
+ 				while (skb->len > 16) {
+ 					sublen = (skb->data[12]<<8)|(skb->data[13]);
+ 					if (skb->len > (sublen+14))
+@@ -2634,10 +2634,10 @@
+ 					else if (skb->len == (sublen+14))
+ 						len_alligned = sublen+14;
+ 					else {
+-						printk("accroding to amsdu: this will not happen\n");
++						printk(KERN_DEBUG "accroding to amsdu: this will not happen\n");
+ 						break;
+ 					}
+-					//printk("sublen = %d, %x, %x, %x, %x\r\n", sublen,skb->data[0], skb->data[1], skb->data[12], skb->data[13]);
++					//printk(KERN_DEBUG "sublen = %d, %x, %x, %x, %x\r\n", sublen,skb->data[0], skb->data[1], skb->data[12], skb->data[13]);
+ #if 1
+ 					sub_skb = __dev_alloc_skb(sublen - 6 + 12, GFP_KERNEL);
+ 					skb_put(sub_skb, sublen - 6 + 12);
+@@ -2647,7 +2647,7 @@
+ 
+ 					rwnx_vif = rwnx_rx_get_vif(rwnx_hw, hw_rxhdr->flags_vif_idx);
+ 					if (!rwnx_vif) {
+-						printk("Frame received but no active vif (%d)", hw_rxhdr->flags_vif_idx);
++						printk(KERN_DEBUG "Frame received but no active vif (%d)", hw_rxhdr->flags_vif_idx);
+ 						dev_kfree_skb(sub_skb);
+ 						break;
+ 					}
+@@ -2671,7 +2671,7 @@
+ 				sta_idx = hw_rxhdr->flags_dst_idx;
+ 
+ 			if (!hw_rxhdr->flags_need_reord && ((frame_ctrl & MAC_FCTRL_MOREFRAG) || frag_num)) {
+-				printk("rxfrag:%d,%d,%d,sn=%d,%d\r\n", (frame_ctrl & MAC_FCTRL_MOREFRAG), frag_num, skb->len, seq_num,pull_len);
++				printk(KERN_DEBUG "rxfrag:%d,%d,%d,sn=%d,%d\r\n", (frame_ctrl & MAC_FCTRL_MOREFRAG), frag_num, skb->len, seq_num,pull_len);
+ 				if (frame_ctrl & MAC_FCTRL_MOREFRAG) {
+ 					spin_lock_bh(&rwnx_hw->defrag_lock);
+ 					if (!list_empty(&rwnx_hw->defrag_list)) {
+@@ -2684,11 +2684,11 @@
+ 						}
+ 					}
+ 
+-					//printk("rx frag: sn=%d, fn=%d, skb->len=%d\r\n", seq_num, frag_num, skb->len);
++					//printk(KERN_DEBUG "rx frag: sn=%d, fn=%d, skb->len=%d\r\n", seq_num, frag_num, skb->len);
+ 					if (defrag_info) {
+ 						is_frag = 1;
+ 						if (defrag_info->next_fn != frag_num) {
+-							printk("discard:%d:%d\n", defrag_info->next_fn, frag_num);
++							printk(KERN_DEBUG "discard:%d:%d\n", defrag_info->next_fn, frag_num);
+ 							dev_kfree_skb(skb);
+ 							spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 							return 0;
+@@ -2697,7 +2697,7 @@
+ 						skb_put(defrag_info->skb, skb->len-(pull_len-8));
+ 						memcpy(&defrag_info->skb->data[defrag_info->frm_len], \
+ 								&skb->data[pull_len-8], skb->len - (pull_len-8));
+-						//printk("middle:%d,%d\n", skb->len-(pull_len-8), skb->len);
++						//printk(KERN_DEBUG "middle:%d,%d\n", skb->len-(pull_len-8), skb->len);
+ 						defrag_info->frm_len += (skb->len - (pull_len - 8));
+ 						defrag_info->next_fn++;
+ 						dev_kfree_skb(skb);
+@@ -2706,14 +2706,14 @@
+ 					} else {
+ 						defrag_info = kzalloc(sizeof(struct defrag_ctrl_info), GFP_KERNEL);
+ 						if (defrag_info == NULL) {
+-							printk("no defrag_ctrl_info\r\n");
++							printk(KERN_DEBUG "no defrag_ctrl_info\r\n");
+ 							dev_kfree_skb(skb);
+ 							spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 							return 0;
+ 						}
+ 						defrag_info->skb = __dev_alloc_skb(2000, GFP_KERNEL);
+ 						if (defrag_info->skb == NULL) {
+-							printk("no fragment skb\r\n");
++							printk(KERN_DEBUG "no fragment skb\r\n");
+ 							dev_kfree_skb(skb);
+ 							kfree(defrag_info);
+ 							spin_unlock_bh(&rwnx_hw->defrag_lock);
+@@ -2734,7 +2734,7 @@
+ 						memcpy(defrag_info->skb->data, skb->data, skb->len);
+ 						defrag_info->frm_len = skb->len;
+ 						defrag_info->rwnx_hw = rwnx_hw;
+-						//printk("first:%p,%p,%p,%p,%p, %d,%d\r\n", defrag_info, defrag_info->skb, defrag_info->skb->head, defrag_info->skb->tail, defrag_info->skb->end, defrag_info->frm_len, skb->len);
++						//printk(KERN_DEBUG "first:%p,%p,%p,%p,%p, %d,%d\r\n", defrag_info, defrag_info->skb, defrag_info->skb->head, defrag_info->skb->tail, defrag_info->skb->end, defrag_info->frm_len, skb->len);
+ 						list_add_tail(&defrag_info->list, &rwnx_hw->defrag_list);
+ 						spin_unlock_bh(&rwnx_hw->defrag_lock);
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0)
+@@ -2764,7 +2764,7 @@
+ 							spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 						else {
+ 							if (defrag_info->next_fn != frag_num) {
+-								printk("discard:%d:%d\n", defrag_info->next_fn, frag_num);
++								printk(KERN_DEBUG "discard:%d:%d\n", defrag_info->next_fn, frag_num);
+ 								dev_kfree_skb(skb);
+ 								spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 								return 0;
+@@ -2775,11 +2775,11 @@
+ 										&skb->data[pull_len-8], skb->len - (pull_len-8));
+ 							defrag_info->frm_len += (skb->len - (pull_len-8));
+ 							is_frag = 1;
+-							//printk("last: sn=%d, fn=%d, %d, %d\r\n", seq_num, frag_num, defrag_info->frm_len, skb->len);
++							//printk(KERN_DEBUG "last: sn=%d, fn=%d, %d, %d\r\n", seq_num, frag_num, defrag_info->frm_len, skb->len);
+ 
+ 							rwnx_vif = rwnx_rx_get_vif(rwnx_hw, hw_rxhdr->flags_vif_idx);
+ 							if (!rwnx_vif) {
+-								printk("Frame received but no active vif (%d)", hw_rxhdr->flags_vif_idx);
++								printk(KERN_DEBUG "Frame received but no active vif (%d)", hw_rxhdr->flags_vif_idx);
+ 								dev_kfree_skb(skb);
+ 								spin_unlock_bh(&rwnx_hw->defrag_lock);
+ 								return 0;
+@@ -2840,7 +2840,7 @@
+ 				}
+ 
+ 				if (hw_rxhdr->flags_is_4addr && !rwnx_vif->use_4addr) {
+-					printk("aicwf: 4addr flag error\n");
++					printk(KERN_ERR "aicwf: 4addr flag error\n");
+ #ifdef CONFIG_GKI
+ 					rwnx_cfg80211_rx_unexpected_4addr_frame(rwnx_vif->ndev,
+ 													   sta->mac_addr, GFP_ATOMIC);
+@@ -2861,9 +2861,9 @@
+ #ifdef CONFIG_SUPPORT_4ADDR
+ 				u8 br_mac[ETH_ALEN] = {0};
+ 				if (get_bridge_mac_address(rwnx_vif->ndev, br_mac) == 0) {
+-					// printk("rx: ra: %pM, ta: %pM, dev: %pM, br: %pM\n", ra, ta, rwnx_vif->ndev->dev_addr, br_mac);
++					// printk(KERN_DEBUG "rx: ra: %pM, ta: %pM, dev: %pM, br: %pM\n", ra, ta, rwnx_vif->ndev->dev_addr, br_mac);
+ 					if (!memcmp(ta, br_mac, ETH_ALEN)) {
+-						// printk("rx own mac: ta: %pM, br: %pM\n", ta, br_mac);
++						// printk(KERN_DEBUG "rx own mac: ta: %pM, br: %pM\n", ta, br_mac);
+ 						dev_kfree_skb(skb);
+ 						goto end;
+ 					}
+@@ -2907,7 +2907,7 @@
+ 
+ 				__skb_queue_head_init(&list);
+ 
+-                //printk("dst_idx=%d, len=%d\n", flags_dst_idx, skb->len);
++                //printk(KERN_DEBUG "dst_idx=%d, len=%d\n", flags_dst_idx, skb->len);
+ 				if (flags_is_amsdu) {
+ 					rwnx_rxdata_process_amsdu(rwnx_hw, skb, flags_vif_idx, &list); //rxhdr not used below since skb free!
+ 				} else {
+@@ -2920,7 +2920,7 @@
+ 
+ 					skb_reset_mac_header(rx_skb);
+ 					eth = eth_hdr(rx_skb);
+-					//printk("da:%pM, %x,%x, len=%d\n", eth->h_dest, skb->data[12], skb->data[13], skb->len);
++					//printk(KERN_DEBUG "da:%pM, %x,%x, len=%d\n", eth->h_dest, skb->data[12], skb->data[13], skb->len);
+ 
+                     resend = false;
+                     forward = true;
+@@ -2949,7 +2949,7 @@
+                             }
+                             spin_unlock_bh(&rwnx_hw->cb_lock);
+                             if(found) {
+-                                //printk("amsdu found da\n");
++                                //printk(KERN_DEBUG "amsdu found da\n");
+                                 resend = true;
+                                 forward = false;
+                             }
+@@ -3031,15 +3031,15 @@
+ 
+ 				if(pframe != NULL) {
+ 					pframe->is_ap_reord = 1;
+-                    //printk("reord:%d,%d\n", pframe->ap_fwd_cnt, pframe->ap_resend_cnt);
++                    //printk(KERN_DEBUG "reord:%d,%d\n", pframe->ap_fwd_cnt, pframe->ap_resend_cnt);
+ 					reord_process_unit(pframe, (struct aicwf_rx_priv *)rx_priv, rx_skb, seq_num, tid, 0, 0);
+ 				}
+ 			} else if (rwnx_vif->wdev.iftype == NL80211_IFTYPE_AP_VLAN) {
+ #if 0
+-				printk("rxdataind: ap_vlan, vif_idx=%d\n", rwnx_vif->vif_index);
+-				printk("master vif, vif: %p, %p\n", rwnx_vif->ap_vlan.master, rwnx_vif);
++				printk(KERN_DEBUG "rxdataind: ap_vlan, vif_idx=%d\n", rwnx_vif->vif_index);
++				printk(KERN_DEBUG "master vif, vif: %p, %p\n", rwnx_vif->ap_vlan.master, rwnx_vif);
+ 				if (rwnx_vif->ap_vlan.sta_4a) {
+-					printk("vlan sta mac: %pM", rwnx_vif->ap_vlan.sta_4a->mac_addr);
++					printk(KERN_DEBUG "vlan sta mac: %pM", rwnx_vif->ap_vlan.sta_4a->mac_addr);
+ 				}
+ #endif
+ 				struct sk_buff_head list;
+@@ -3073,16 +3073,16 @@
+ 				    forward = true;
+ 
+ 					if (unlikely(is_multicast_ether_addr(eth->h_dest))) {
+-						//printk("vlan no resend\n");
++						//printk(KERN_DEBUG "vlan no resend\n");
+ 						resend = true;
+ 					} else {
+ 						/* unicast pkt for STA inside the BSS, no need to forward to upper
+ 						layer simply resend on wireless interface */
+ 						if ((flags_dst_idx != RWNX_INVALID_STA) && !flags_is_amsdu) {
+ 							struct rwnx_sta *sta = &rwnx_hw->sta_table[flags_dst_idx];
+-							//printk("sta resend case\n");
++							//printk(KERN_DEBUG "sta resend case\n");
+ 							if (sta->valid && (sta->vlan_idx == rwnx_vif->vif_index)) {
+-								//printk("sta resend\n");
++								//printk(KERN_DEBUG "sta resend\n");
+ 								resend = true;
+ 								forward = false;
+ 							}
+@@ -3094,7 +3094,7 @@
+ 							parent_vif = rwnx_vif->ap_vlan.master;
+ 							if (parent_vif && parent_vif->up) {
+ 							    list_for_each_entry_safe(cur, tmp, &parent_vif->ap.sta_list, list) {
+-							        //printk("traverse vlan sta, %d, %d\n", cur->vlan_idx, rwnx_vif->vif_index);
++							        //printk(KERN_DEBUG "traverse vlan sta, %d, %d\n", cur->vlan_idx, rwnx_vif->vif_index);
+ 							        if (cur->vlan_idx == rwnx_vif->vif_index &&
+ 							            !memcmp(cur->mac_addr, eth->h_dest, ETH_ALEN)) {
+ 							            found = true;
+@@ -3145,7 +3145,7 @@
+ 				        } else {
+ 				            if (is_qos && !flags_need_reord) {
+ 				                if (reord_flush_tid((struct aicwf_rx_priv *)rx_priv, rx_skb, tid)) {
+-				                    printk("fulsh tid err\n");
++				                    printk(KERN_ERR "fulsh tid err\n");
+ 				                    goto free_list;
+ 				                }
+ 				            }
+@@ -3192,7 +3192,7 @@
+ 				if (pframe) {
+ 					pframe->is_ap_reord = 1;
+ 					if (reord_process_unit(pframe, (struct aicwf_rx_priv *)rx_priv, rx_skb, seq_num, tid, 0, 0) < 0) {
+-						printk("process unit err\n");
++						printk(KERN_ERR "process unit err\n");
+ 						goto free_list;
+ 					}
+ 				}
+diff -ruN a/aic8800_fdrv/rwnx_tx.c b/aic8800_fdrv/rwnx_tx.c
+--- a/aic8800_fdrv/rwnx_tx.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/rwnx_tx.c	2026-10-19 10:06:20
+@@ -584,7 +584,7 @@
+ 
+ 	lockdep_assert_held(&rwnx_hw->tx_lock);
+ 
+-	//printk("rwnx_tx_push\n");
++	//printk(KERN_DEBUG "rwnx_tx_push\n");
+ 	/* RETRY flag is not always set so retest here */
+ 	if (txq->nb_retry) {
+ 		flags |= RWNX_PUSH_RETRY;
+@@ -632,7 +632,7 @@
+ 	txq->credits--;
+ 	#endif
+ 	txq->pkt_pushed[user]++;
+-	//printk("txq->credits=%d\n",txq->credits);
++	//printk(KERN_DEBUG "txq->credits=%d\n",txq->credits);
+ 	#if 0
+ 	if (txq->credits <= 0)
+ 		rwnx_txq_stop(txq, RWNX_TXQ_STOP_FULL);
+@@ -680,7 +680,7 @@
+ 	if (((sw_txhdr->desc.host.flags & TXU_CNTRL_MGMT) && \
+ 		((*(skb->data+sw_txhdr->headroom) == 0xd0) || (*(skb->data+sw_txhdr->headroom) == 0x10) || (*(skb->data+sw_txhdr->headroom) == 0x30))) || \
+ 		(sw_txhdr->desc.host.ethertype == 0x8e88)) {
+-		printk("push need cfm flags 0x%x\n", sw_txhdr->desc.host.flags);
++		printk(KERN_DEBUG "push need cfm flags 0x%x\n", sw_txhdr->desc.host.flags);
+ 		sw_txhdr->need_cfm = 1;
+ 		sw_txhdr->desc.host.hostid = ((1<<31) | rwnx_hw->usb_env.txdesc_free_idx[0]);
+ 		aicwf_usb_host_txdesc_push(&(rwnx_hw->usb_env), 0, (long)(skb));
+@@ -1056,7 +1056,7 @@
+ 		rcu_read_unlock();
+ #endif /* (LINUX_VERSION_CODE <= KERNEL_VERSION(2, 6, 35)) */
+ #ifdef BR_SUPPORT_DEBUG
+-		printk("SA=%pM, br_mac=%pM, type=0x%x, da[0]=%x, scdb=%pM, vif_type=%d\n", skb->data + MACADDRLEN,  vif->br_mac, *((unsigned short *)(skb->data + MACADDRLEN * 2)),
++		printk(KERN_DEBUG "SA=%pM, br_mac=%pM, type=0x%x, da[0]=%x, scdb=%pM, vif_type=%d\n", skb->data + MACADDRLEN,  vif->br_mac, *((unsigned short *)(skb->data + MACADDRLEN * 2)),
+ 			skb->data[0], vif->scdb_mac,RWNX_VIF_TYPE(vif));
+ #endif
+         spin_lock_bh(&vif->br_ext_lock);
+@@ -1130,7 +1130,7 @@
+ 					newskb = skb_copy(skb, in_interrupt() ? GFP_ATOMIC : GFP_KERNEL);
+ 					if (newskb == NULL) {
+ 						/* priv->ext_stats.tx_drops++; */
+-						printk("TX DROP: skb_copy fail!\n");
++						printk(KERN_ERR "TX DROP: skb_copy fail!\n");
+ 						/* goto stop_proc; */
+ 						return -1;
+ 					}
+@@ -1146,7 +1146,7 @@
+ 				}
+ 
+ 				if (skb_is_nonlinear(skb))
+-					printk("%s(): skb_is_nonlinear!!\n", __FUNCTION__);
++					printk(KERN_DEBUG "%s(): skb_is_nonlinear!!\n", __FUNCTION__);
+ 
+ 
+ #if (LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 18))
+@@ -1155,7 +1155,7 @@
+ 				res = skb_linearize(skb);
+ #endif /* (LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 18)) */
+ 				if (res < 0) {
+-					printk("TX DROP: skb_linearize fail!\n");
++					printk(KERN_ERR "TX DROP: skb_linearize fail!\n");
+ 					/* goto free_and_stop; */
+ 					return -1;
+ 				}
+@@ -1164,7 +1164,7 @@
+ 				if (res < 0) {
+ 					if (res == -2) {
+ 						/* priv->ext_stats.tx_drops++; */
+-						printk("TX DROP: nat25_db_handle fail!\n");
++						printk(KERN_ERR "TX DROP: nat25_db_handle fail!\n");
+ 						/* goto free_and_stop; */
+ 						return -1;
+ 
+@@ -1207,13 +1207,13 @@
+ 		/* check if SA is equal to our MAC */
+ 		if (memcmp(skb->data + MACADDRLEN, vif->ndev->dev_addr, MACADDRLEN)) {
+ 			/* priv->ext_stats.tx_drops++; */
+-			printk("TX DROP: untransformed frame SA:%02X%02X%02X%02X%02X%02X!\n",
++			printk(KERN_DEBUG "TX DROP: untransformed frame SA:%02X%02X%02X%02X%02X%02X!\n",
+ 				skb->data[6], skb->data[7], skb->data[8], skb->data[9], skb->data[10], skb->data[11]);
+ 			/* goto free_and_stop; */
+ 			return -1;
+ 		}
+ 	}
+-	printk("%s:exit\n",__func__);
++	printk(KERN_DEBUG "%s:exit\n",__func__);
+ 	return 0;
+ }
+ #endif /* CONFIG_BR_SUPPORT */
+@@ -1546,7 +1546,7 @@
+ 	desc->host.staid = sta->sta_idx;
+ 	desc->host.tid = tid;
+ 	if (unlikely(rwnx_vif->wdev.iftype == NL80211_IFTYPE_AP_VLAN)) {
+-		// printk("xmit valn vif_idx: %d\n", rwnx_vif->ap_vlan.master->vif_index);
++		// printk(KERN_DEBUG "xmit valn vif_idx: %d\n", rwnx_vif->ap_vlan.master->vif_index);
+ 		desc->host.vif_idx = rwnx_vif->ap_vlan.master->vif_index;
+ 	}
+ 	else
+@@ -1996,7 +1996,7 @@
+         tmp_len = skb->len;
+     }
+     for (idx = 0; idx < tmp_len; idx+=16) {
+-        printk("[%04X] %02X %02X %02X %02X %02X %02X %02X %02X   %02X %02X %02X %02X %02X %02X %02X %02X\n", idx,
++        printk(KERN_DEBUG "[%04X] %02X %02X %02X %02X %02X %02X %02X %02X   %02X %02X %02X %02X %02X %02X %02X %02X\n", idx,
+             rtap_buf[idx+0],rtap_buf[idx+1],rtap_buf[idx+2],rtap_buf[idx+3],
+             rtap_buf[idx+4],rtap_buf[idx+5],rtap_buf[idx+6],rtap_buf[idx+7],
+             rtap_buf[idx+8],rtap_buf[idx+9],rtap_buf[idx+10],rtap_buf[idx+11],
+@@ -2008,7 +2008,7 @@
+     /* Get the STA id and TID information */
+     sta = rwnx_get_tx_priv(vif, skb, &tid);
+     //if (!sta) {
+-    //    printk("sta=null, tid=0x%x\n", tid);
++    //    printk(KERN_DEBUG "sta=null, tid=0x%x\n", tid);
+     //}
+     /* Set TID and Queues indexes */
+     if (sta) {
+@@ -2375,7 +2375,7 @@
+ 
+ 	/* Update txq and HW queue credits */
+ 	if (sw_txhdr->desc.host.flags & TXU_CNTRL_MGMT) {
+-		printk("done=%d retry_required=%d sw_retry_required=%d acknowledged=%d\n",
++		printk(KERN_DEBUG "done=%d retry_required=%d sw_retry_required=%d acknowledged=%d\n",
+ 					 rwnx_txst.tx_done, rwnx_txst.retry_required,
+ 					 rwnx_txst.sw_retry_required, rwnx_txst.acknowledged);
+ #ifdef CREATE_TRACE_POINTS
+diff -ruN a/aic8800_fdrv/rwnx_txq.c b/aic8800_fdrv/rwnx_txq.c
+--- a/aic8800_fdrv/rwnx_txq.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/rwnx_txq.c	2026-10-19 10:06:20
+@@ -1302,7 +1302,7 @@
+ 		/* sanity check for debug */
+ 		BUG_ON(!(txq->status & RWNX_TXQ_IN_HWQ_LIST));
+ 		if(txq->idx == TXQ_INACTIVE){
+-			printk("%s txq->idx == TXQ_INACTIVE \r\n", __func__);
++			printk(KERN_DEBUG "%s txq->idx == TXQ_INACTIVE \r\n", __func__);
+             rwnx_txq_del_from_hw_list(txq);
+             rwnx_txq_flush(rwnx_hw, txq);  
+ 			continue;
+@@ -1312,7 +1312,7 @@
+ 		BUG_ON(!rwnx_txq_skb_ready(txq));
+ 
+ 		if (!rwnx_txq_select_user(rwnx_hw, mu_enable, txq, hwq, &user)) {
+-			printk("select user:%d\n", user);
++			printk(KERN_DEBUG "select user:%d\n", user);
+ 			continue;
+ 		}
+ 
+diff -ruN a/aic8800_fdrv/sdio_host.c b/aic8800_fdrv/sdio_host.c
+--- a/aic8800_fdrv/sdio_host.c	2026-10-19 08:52:59
++++ b/aic8800_fdrv/sdio_host.c	2026-10-19 10:06:20
+@@ -58,7 +58,7 @@
+  */
+ void aicwf_sdio_host_txdesc_push(struct sdio_host_env_tag *env, const int queue_idx, const uint64_t host_id)
+ {
+-	//printk("push, %d, %d, 0x%llx \r\n", queue_idx, env->txdesc_free_idx[queue_idx], host_id);
++	//printk(KERN_DEBUG "push, %d, %d, 0x%llx \r\n", queue_idx, env->txdesc_free_idx[queue_idx], host_id);
+ 	// Save the host id in the environment
+ 	env->tx_host_id[queue_idx][env->txdesc_free_idx[queue_idx] % SDIO_TXDESC_CNT] = host_id;
+ 

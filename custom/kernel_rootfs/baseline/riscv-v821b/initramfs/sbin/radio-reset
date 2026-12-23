@@ -1,0 +1,18 @@
+#!/bin/sh
+# radio-reset [wifi|bt|both]: a full cold start of the AIC8800D80 = radio-down both (hci0 detached, wlan0 down,
+# modules out, host driver out / unbound: PD11/PD17 low, chip unpowered) then radio-up with the set given, or
+# the set that was wanted (/tmp/radio.state, as radio-up/radio-down keep it), or both. The BT core's state
+# (name, BD address written by the vendor command, scan state) does not survive this; the identities come
+# back identical because radio-up re-derives them.
+# Why not mmc_hw_reset(): with the card's two SDIO functions bound the core resets through a rescan that
+# removes and re-detects the card (power off and straight back on), and a single function's
+# mmc_power_cycle() does the same: neither can leave the chip off, and the driver's own power-off hook is a
+# no-op in this build (docs/kernel.md 9 item 30; the bring-up and the MAC/BD policy: hardware.md 5a). Exit codes: radio-down's, then radio-up's.
+L=/tmp/radio.log
+SET=${1:-$(cat /tmp/radio.state 2>/dev/null)}; SET=${SET:-both}
+case $SET in wifi|bt|both) ;; *) echo "usage: radio-reset [wifi|bt|both]"; exit 1 ;; esac
+echo "$(cut -d' ' -f1 /proc/uptime) radio-reset: cold start, then radio-up $SET" | tee -a $L
+radio-down both; rc=$?
+[ $rc -eq 0 ] || { echo "radio-reset: radio-down both failed ($rc), not powering up again (radio-status)"; exit $rc; }
+sleep 0.5
+exec radio-up $SET
