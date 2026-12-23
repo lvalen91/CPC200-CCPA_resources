@@ -33,6 +33,36 @@ date (`MFD`), `UUID`, MAC **and WLAN silicon** (Rev A Realtek RTL8822CS, Rev B N
 Cross-reference for the WR2C identity values: `02_Protocol_Reference/device_identification.md`
 (hwVersion/MFD), `06_Reference/binary_analysis/ARMAndroidAuto.md` (telemetry box block).
 
+## The `-W` part of `hwVersion` names the Wi-Fi chip (binary verified 2026-12-22)
+
+`ARMadb-driver` (`_evidence/cpc200_ccpa_firmware_binaries/unpacked/ARMadb-driver_unpacked`; the firmware
+version of this copy is not recorded) builds `hwVersion` at run time with the format `%sM%s-W%s-%s%03d`. The part
+after `-W` comes from the SDIO device ID in `/sys/bus/sdio/devices/mmc0:0001:1/device`:
+
+| Function | Role |
+|---|---|
+| `fcn.00068678` | reads the SDIO ID, returns a code 0-7, logs `GetBoxWiFiChipType: <id> -- <code>` with `BoxLog` |
+| `fcn.00068774` | maps the code to the three characters after `-W` |
+| `fcn.0001b5e4` | puts `hwVersion` in the box-info JSON (`uuid`, `MFD`, `boxType`, ..., `hwVersion`, ...) sent to the host |
+
+| SDIO ID | Chip | Code | `hwVersion` part |
+|---|---|---|---|
+| `0xb822` | RTL8822BS | 1 | `-WR22-` |
+| `0x4354` | BCM4354 | 2 | `-WB54-` |
+| `0x9149` | NXP SD8987 / 88W8987 | 3 | `-WN87-` |
+| `0x4358`, `0xaa31` | BCM4358 | 4 | `-WB58-` |
+| `0x4335` | BCM4335 | 5 | `-WB35-` |
+| `0xc822` | RTL8822CS | 6 | `-WR2C-` |
+| `0x9159` | NXP IW416 | 7 | `-WN16-` |
+| sysfs not readable | - | 0 | `-W000-` |
+| other ID | - | - | `-WXXX-` |
+
+Both observed units agree (Rev A `WR2C` = RTL8822CS, Rev B `WN16` = IW416). The web interface's `wifiChipType`
+(6 on Rev A) is the same code. A host (for example an OCBM migration app) can read the radio from the box-info
+`hwVersion` before it sends any file; it must refuse unknown or missing codes. The `BoxLog` line is also in
+`/tmp/userspace.log`, which `CMD_DEBUG_TEST` (0x88) returns (`02_Protocol_Reference/usb_protocol.md`), if logging
+was active at boot. Older firmware versions are not checked.
+
 ## Rev B (WN16) firmware/WLAN details not yet present elsewhere in this repo
 
 These were captured from the WN16 unit and are **not** otherwise documented in this repo.

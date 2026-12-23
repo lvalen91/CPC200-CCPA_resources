@@ -144,7 +144,14 @@ wireless CarPlay and wireless Android Auto tested. Board details: `riscv-v821b/R
   22.8 Mbps each way, 0 mismatches, one boot); 3 OCBM -> NCM -> OCBM mode switches. The bench `usb-primer` IDLE
   re-prime was stopped (RAM only) for the OCBM runs. Wireless CarPlay and Android Auto were not re-run. A software
   dump of all six MTDs after the tests (NCM boot default) has sha256 `4d3fc2f5…81be` for the whole 16 MiB, the
-  reference for the programmer backup of this state. Still built with `UART_ENTER_RECOVERY=1`.
+  reference for the programmer backup of that state. Still built with `UART_ENTER_RECOVERY=1`.
+  **App test (2026-12-22, 02:11-02:22 UTC, installed macOS app build 12, older than the source's build 31):** boot
+  default then set to `ocbm` (so `mtd4` differs from that dump: `c55a68dd…3f78` before the session; take a new dump
+  before a programmer backup). Wireless CarPlay POSITIVE: iPhone19,2 (iOS 27.3.1) reconnected on its stored bond,
+  MFi auth-setup, SETUP and RECORD done, 774 video frames and 686 audio packets with 0 decrypt failures (app logs
+  `~/Library/Logs/Carlink/box-20261222-171956.log` and `carlink_2026-12-22_171955_18386.log` on the owner's Mac).
+  Wireless Android Auto NOT tested (`aa-bridge` listened on 192.168.43.1:5288; no Android phone). On the boot
+  before, the radio did not come up during a 3 min host session: open item in `docs/ops/04_OPEN_ITEMS.md` (2026-12-22).
 - **Unit overlay rule.** The overlay recorded for the unit is the newest complete-set overlay with positive test
   results: Apple CarPlay and Android Auto, wired and wireless where the hardware allows. A newer image replaces it only
   after it tests positive. 2026-12-01: the IW416 unit (`OCBM-8db8bb9d0561`) and the RTL8822CS unit
@@ -153,7 +160,8 @@ wireless CarPlay and wireless Android Auto tested. Board details: `riscv-v821b/R
   Android Auto tested positive from the macOS host app. Wired was not tested. Previous record:
   `20261130T1216Z` (`696b16aa…8ded`) on rootfs revision 11 (§7.0i). Since 2026-12-22 the IW416 unit carries
   `20261223T0046Z af54f4b` (revision 14; `20261206T1140Z ffa5b3e` before it); no CarPlay or Android Auto result is
-  recorded for either, so the record stays `20261201T0329Z`.
+  recorded for `20261206T1140Z`, and `20261223T0046Z` has wireless CarPlay positive but Android Auto not tested
+  (revision 14), so the record stays `20261201T0329Z`.
 - **Radios on hardware (2026-10-20, IW416 only)**: revision 2: `radio up` powered `reg_wlan`, found SDIO
   0x02df:0x9159, loaded `mwifiex_sdio` (`phy0`, `mlan0` admin-up) and `btnxpuart` (`hci0` UP); `radio down`
   returned to radios off (§7.4). Revision 3 (§7.5): the same with **0 `Unknown symbol` lines** (B10) and the
