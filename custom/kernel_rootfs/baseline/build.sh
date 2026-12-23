@@ -250,7 +250,7 @@ kernel_src() {
         note "linux $KVER source -> $KDIR"
         untar "$SRC/linux-$KVER.tar.xz" "$KDIR"
     fi
-    note "board patches ($BOARD/patches: bus clocks on the ULL, gadget without BSV wait, no charger detection, MX25L128 without SFDP)"
+    note "board patches ($BOARD/patches: bus clocks on the ULL, gadget without BSV wait, no charger detection, MX25L128 without SFDP, f_ncm NTB drop on disconnect)"
     if [ "$DRY" = 1 ]; then
         for p in "$HERE/$BOARD/patches/"*.patch; do printf '+ patch -p1 -N -d %s < %s\n' "$KDIR" "$p"; done
     else

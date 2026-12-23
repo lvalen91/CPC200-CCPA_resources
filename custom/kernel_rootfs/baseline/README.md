@@ -815,7 +815,8 @@ baseline/
                            usb-vfat-builtin, exfat-builtin
     dts/                   imx6ull-ccpa-baseline.dts, imx6ull-ccpa-usbhost.dtsi, radio-*.dtsi,
                            stock-usb-reference.dtsi (not built)
-    patches/0001-0004      LIVI's board patches, unchanged
+    patches/0001-0005      LIVI's board patches (0004 rebased for 7.3; 0005 from LIVI v10.8.0: f_ncm
+                           drops the unsent NTB on disconnect)
     initramfs/flash-kernel staged kernel write (recovery)
     rootfs/etc/baseline/board-rcS.sh   LED hooks
     rootfs/usr/sbin/       radio (+ radio-up, radio-down links), mfi-probe
